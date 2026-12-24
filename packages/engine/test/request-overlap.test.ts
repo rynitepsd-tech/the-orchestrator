@@ -99,7 +99,8 @@ test("the model catalogue is read again once at a time, and nobody gets the old 
 }, 60_000);
 
 test("session files are moved once when it is asked for twice", async () => {
-  const from = h.makeProject("moved");
+  // As sessions record it, and the app asks for it: with links resolved.
+  const from = realpathSync(h.makeProject("moved"));
   const sessionId = await create(from);
   await ask("session.prompt", { sessionId, text: script() });
   expect(await waitFor(() => h.finishedFor(sessionId).length > 0)).toBe(true);

@@ -1,6 +1,6 @@
 /** The engine client against a stand-in for Tauri: what goes out, what comes in. */
 
-import { beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { ProductEvent } from "@orchestrator/protocol";
 import type * as ClientModule from "../src/engine-client";
 
@@ -39,13 +39,19 @@ beforeEach(async () => {
   await engine.connect();
 });
 
+const supervisor = (kind: string) => listeners.get("engine://supervisor")!({ payload: { kind } });
+/** Nobody answers here. What is still open when a test ends would time out in a later one. */
+afterEach(() => supervisor("spawning"));
+const stop = (sessionId: string) =>
+  void engine.request("session.abort", { sessionId }).catch(() => {});
+
 test("a session keeps its id in the app through every process it has", () => {
-  void engine.request("session.abort", { sessionId: "a" });
+  stop("a");
   engine.adopt("a", "p2");
-  void engine.request("session.abort", { sessionId: "a" });
+  stop("a");
   engine.adopt("a", "p3");
-  void engine.request("session.abort", { sessionId: "a" });
-  void engine.request("session.abort", { sessionId: "b" });
+  stop("a");
+  stop("b");
   expect(sent.map((r) => r.payload.sessionId)).toEqual(["a", "p2", "p3", "b"]);
 
   event("p3", "now");
@@ -76,6 +82,6 @@ test("dropped events still count, so they do not look like lost ones", () => {
 
 test("a restart fails what was in flight at once", async () => {
   const pending = engine.request("session.abort", { sessionId: "a" });
-  listeners.get("engine://supervisor")!({ payload: { kind: "spawning" } });
+  supervisor("spawning");
   expect(await pending.catch((e) => e.kind)).toBe("engine");
 });
