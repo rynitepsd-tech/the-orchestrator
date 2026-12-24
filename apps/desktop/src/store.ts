@@ -299,7 +299,7 @@ interface AppState {
 
   // ui
   mainView: MainView;
-  /** Counts the user's changes of page and session. */
+  /** Counts how often the user has come to a session or to the home screen. */
   moves: number;
   settingsSection: SettingsSection;
   inspectorTab: InspectorTab;
@@ -650,7 +650,12 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 
   setMainView: (mainView) => {
-    set((s) => ({ mainView, moves: s.moves + 1 }));
+    set((s) => {
+      // Settings lies over the page. Closing it goes nowhere.
+      const back =
+        mainView === "sessions" && s.mainView !== "sessions" && s.mainView !== "settings";
+      return { mainView, moves: s.moves + Number(back) };
+    });
     // Back on the session's page, what finished behind another one is seen.
     const { visibleSessionId } = get();
     if (mainView === "sessions" && visibleSessionId) get().markRead(visibleSessionId);
@@ -658,7 +663,6 @@ export const useStore = create<AppState>((set, get) => ({
   openSettings: (section) =>
     set((s) => ({
       mainView: "settings",
-      moves: s.moves + 1,
       settingsSection: section ?? s.settingsSection,
       // The sheet can link here, and would otherwise cover the page.
       newSessionOpen: false,
@@ -841,9 +845,12 @@ export const useStore = create<AppState>((set, get) => ({
     set((s) => {
       if (!s.sessions[sessionId]) return {};
       const typed = s.drafts[sessionId];
-      const before = after?.text && typed?.text.startsWith(after.text) ? after.text : "";
+      // Not once the user has gone on writing there.
+      const follows =
+        after && (typed?.text === after.text || typed?.text.startsWith(`${after.text}\n\n`));
+      const before = follows ? after.text : "";
       const files = typed?.attachments ?? [];
-      const at = after?.attachments.length ?? 0;
+      const at = follows ? after.attachments.length : 0;
       return {
         drafts: {
           ...s.drafts,

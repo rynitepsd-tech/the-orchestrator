@@ -77,18 +77,18 @@ export interface BuiltinCommand {
 
 /**
  * Whether the project or the user has a command of the name `text` calls. That
- * one runs, also where a built-in or its alias is called the same.
+ * one runs, also where a built-in or its alias is called the same. For the
+ * commands of extensions, OMP keeps the names of its own.
  */
 export function callsOwnCommand(
-  session: Pick<AgentSession, "customCommands" | "slashCommands" | "extensionRunner">,
+  session: Pick<AgentSession, "customCommands" | "slashCommands">,
   text: string,
 ): boolean {
   const name = /^\/(\S+)/.exec(text)?.[1];
   if (!name) return false;
   return (
     session.customCommands.some(({ command }) => command.name === name) ||
-    session.slashCommands.some((command) => command.name === name && command.source !== BUNDLED) ||
-    Boolean(session.extensionRunner?.getCommand(name))
+    session.slashCommands.some((command) => command.name === name && command.source !== BUNDLED)
   );
 }
 

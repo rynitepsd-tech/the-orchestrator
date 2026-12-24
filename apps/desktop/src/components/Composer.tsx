@@ -131,12 +131,16 @@ export function Composer({
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
 
+  const draftRev = useStore((s) => s.draftRev);
+  const seenRev = useRef(draftRev);
   useEffect(() => {
-    const park = () =>
-      useStore.getState().setDraft(sessionId, {
-        text: textRef.current,
-        attachments: attachmentsRef.current,
-      });
+    const park = () => {
+      const { draftRev, setDraft } = useStore.getState();
+      // Something came back that is not in the text box yet. What was typed here
+      // has been parked for it, and what is in the box now would replace both.
+      if (seenRev.current !== draftRev) return;
+      setDraft(sessionId, { text: textRef.current, attachments: attachmentsRef.current });
+    };
     window.addEventListener("orchestrator:park-draft", park);
     return () => {
       window.removeEventListener("orchestrator:park-draft", park);
@@ -159,16 +163,17 @@ export function Composer({
   }, [disabled]);
 
   // Text that comes back for editing: a rewound message, or one that was not sent.
-  const draftRev = useStore((s) => s.draftRev);
-  const seenRev = useRef(draftRev);
   useEffect(() => {
     if (seenRev.current === draftRev) return;
     seenRev.current = draftRev;
     // Another session's text can be the one that came back. This session's own
     // was parked first, so reading it again changes nothing.
     const draft = useStore.getState().drafts[sessionId];
-    setText(draft?.text ?? "");
-    setAttachments(draft?.attachments ?? []);
+    // The next one can come back before this is on screen.
+    textRef.current = draft?.text ?? "";
+    attachmentsRef.current = draft?.attachments ?? [];
+    setText(textRef.current);
+    setAttachments(attachmentsRef.current);
     if (document.activeElement === document.body) taRef.current?.focus();
   }, [draftRev, sessionId, setAttachments]);
 

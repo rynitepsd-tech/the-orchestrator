@@ -584,9 +584,40 @@ describe("messages of the same text", () => {
     expect([to(0), to(1), to(2), to(3)]).toEqual(["e1", undefined, "e2", "e4"]);
     expect(to(2, points.slice(0, 2))).toBeUndefined();
   });
+
+  test("one that comes back late does not split what is being written", async () => {
+    let refuse = (_: unknown) => {};
+    let at = 0;
+    answers["session.prompt"] = () => {
+      if (++at === 1) throw { kind: "engine", message: "no" };
+      return new Promise((_, reject) => {
+        refuse = reject;
+      });
+    };
+    const first = sessions.sendPrompt("a", "Fix the page", "steer");
+    const second = sessions.sendPrompt("a", "Then the docs", "steer");
+    await first;
+    while (at < 2) await Bun.sleep(1);
+    state().setDraft("a", { text: "Fix the page and its tests", attachments: [] });
+    refuse({ kind: "engine", message: "no" });
+    await second;
+    expect(state().drafts.a!.text).toBe("Then the docs\n\nFix the page and its tests");
+  });
 });
 
 describe("going elsewhere and back", () => {
+  test("a look at Settings is not going elsewhere", async () => {
+    state().goHome();
+    const create = answers["sessions.create"]!;
+    answers["sessions.create"] = (p) => {
+      state().openSettings();
+      state().setMainView("sessions");
+      return create(p);
+    };
+    const id = await sessions.startSession({ projectPath: "/tmp/p" } as never);
+    expect(state().visibleSessionId).toBe(id);
+  });
+
   test("a task that is up by then does not take over the page", async () => {
     state().goHome();
     const create = answers["sessions.create"]!;

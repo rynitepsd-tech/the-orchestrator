@@ -40,12 +40,12 @@ function returnHere(): (id: string) => void {
   return (id) => {
     const now = useStore.getState();
     if (mine !== shows) return;
-    if (now.visibleSessionId !== visibleSessionId && now.visibleSessionId !== id) return;
-    // Gone and back again: something else may be under way here by now.
-    if (now.mainView === mainView) {
-      if (now.moves === moves || now.visibleSessionId === id) now.select(id);
+    // Gone and back again is elsewhere too: something new may be under way here.
+    if (now.visibleSessionId !== id) {
+      if (now.visibleSessionId !== visibleSessionId || now.moves !== moves) return;
     }
-    // Settings is open by now. It lies over this page, so the session waits under it.
+    if (now.mainView === mainView) now.select(id);
+    // Another page is open by now. The session waits under it.
     else useStore.setState({ visibleSessionId: id });
   };
 }
@@ -311,13 +311,21 @@ export async function onLive(sessionId: string, run: () => Promise<unknown>): Pr
 
 type UserItem = Extract<SessionView["transcript"][number], { kind: "user" }>;
 
+const joined = (first: ComposerDraft | undefined, then: ComposerDraft | undefined) => ({
+  text: [first?.text, then?.text].filter((t) => t?.trim()).join("\n\n"),
+  attachments: [...(first?.attachments ?? []), ...(then?.attachments ?? [])],
+});
+
 /** Put messages the agent will not get to back where they can be sent again. */
 function handBack(sessionId: string, items: UserItem[]): void {
   if (!items.length) return;
-  useStore.getState().giveBack(sessionId, {
+  const draft = {
     text: items.map((i) => i.text).join("\n\n"),
     attachments: items.flatMap((i) => i.attachments ?? []).filter((a) => a.path) as Attachment[],
-  });
+  };
+  useStore.getState().giveBack(sessionId, draft);
+  // Messages that are still on their way were sent after these.
+  if (leaving.has(sessionId)) returned.set(sessionId, joined(draft, returned.get(sessionId)));
 }
 
 /**
@@ -341,7 +349,7 @@ export function takeBackUnseen(sessionId: string): void {
 const PROMPT_TIMEOUT_MS = 10 * 60_000;
 /** Per session, the last message to leave: they leave in the order they were sent. */
 const leaving = new Map<string, Promise<unknown>>();
-/** What came back of those, so that the next one goes behind it. */
+/** What has come back while they were on their way: the next one goes behind it. */
 const returned = new Map<string, ComposerDraft>();
 let sent = 0;
 
@@ -400,11 +408,9 @@ export async function sendPrompt(
     // was seen by the agent after all.
     if (st.removeTranscriptItem(sessionId, messageId)) {
       const before = returned.get(sessionId);
-      st.giveBack(sessionId, { text, attachments: files }, before);
-      returned.set(sessionId, {
-        text: [before?.text, text].filter((t) => t?.trim()).join("\n\n"),
-        attachments: [...(before?.attachments ?? []), ...files],
-      });
+      const draft = { text, attachments: files };
+      st.giveBack(sessionId, draft, before);
+      returned.set(sessionId, joined(before, draft));
     }
     // Closing a session calls off what was on its way there.
     if (!useStore.getState().sessions[sessionId]) return;

@@ -445,6 +445,17 @@ describe("questions from the agent", () => {
     expect(settled).toEqual([request.requestId]);
   }, 90_000);
 
+  test("a question that is open when the user presses Stop is settled", async () => {
+    const sessionId = await create(makeProject("ask-stop"));
+    await h.manager.route(sessionId, "session.prompt", { sessionId, text: question });
+    const requests = () => eventsOfType(sessionId, "extension.ui.request");
+    expect(await waitFor(() => requests().length > 0, 30_000)).toBe(true);
+    await h.manager.route(sessionId, "session.abort", { sessionId });
+    expect(
+      eventsOfType(sessionId, "approval.resolved").map((e) => [e.approvalId, e.optionId]),
+    ).toEqual([[requests()[0]!.requestId, "cancelled"]]);
+  }, 60_000);
+
   test("a question the user set a time limit for closes and takes the recommendation", async () => {
     const project = makeProject("ask-timeout");
     writeProjectConfig(project, "ask:\n  timeout: 2\n");

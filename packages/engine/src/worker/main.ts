@@ -1125,6 +1125,15 @@ function requestUi<T>(
     pendingUi.set(requestId, {
       resolve: (r) => {
         clearTimeout(deadline);
+        // However it ends, the card has to be settled, for whoever reads the
+        // history later as well: it would look answerable with nothing waiting
+        // on it. The host reuses approval.resolved for interaction cards.
+        emit({
+          type: "approval.resolved",
+          sessionId: boot.sessionId,
+          approvalId: requestId,
+          optionId: r.cancelled ? "cancelled" : "ok",
+        });
         leaveWaiting();
         try {
           resolve(map(r));
@@ -1133,20 +1142,12 @@ function requestUi<T>(
         }
       },
     });
-    // OMP closes its dialogs through the signal (turn aborted, an `ask`
-    // deadline, a steer that superseded the question). Settle the card too —
-    // the host reuses approval.resolved for interaction cards — or it would
-    // sit in the transcript looking answerable with nothing waiting on it.
+    // OMP closes its dialogs through the signal: turn aborted, an `ask`
+    // deadline, a steer that superseded the question.
     const close = () => {
       const pending = pendingUi.get(requestId);
       if (!pending) return;
       pendingUi.delete(requestId);
-      emit({
-        type: "approval.resolved",
-        sessionId: boot.sessionId,
-        approvalId: requestId,
-        optionId: "cancelled",
-      });
       pending.resolve({ value: undefined, cancelled: true });
     };
     onAbort(dialogOptions?.signal, close);
@@ -1276,6 +1277,12 @@ const uiContext: any = {
  * file, and an extension command must not swap it out from under the engine.
  */
 const extensionSends = new Set<Promise<unknown>>();
+/** Commands of extensions that the user typed and that are still running. */
+let extensionCommands = 0;
+/** Such a command has something for the agent, so an answer that is ready is not the last word. */
+function reopenAnswer(): void {
+  if (extensionCommands && finalizer?.invalidateCandidate()) session.setAdvisorEnabled(false);
+}
 async function initializeExtensionRunner(): Promise<void> {
   const runner = session.extensionRunner;
   if (!runner) return;
@@ -1298,9 +1305,12 @@ async function initializeExtensionRunner(): Promise<void> {
   // the whole prompt when one it needs is missing, as `getSkills` was after
   // 19.4.3. An addition upstream should fail the type check, not a command.
   const actions: ExtensionActions = {
-    sendMessage: (message, options) =>
-      track("sendMessage", session.sendCustomMessage(message, options)),
+    sendMessage: (message, options) => {
+      if (options?.triggerTurn) reopenAnswer();
+      track("sendMessage", session.sendCustomMessage(message, options));
+    },
     sendUserMessage: (content, options) => {
+      reopenAnswer();
       const task = session.sendUserMessage(content, options);
       track("sendUserMessage", task);
       return task;
@@ -1396,14 +1406,16 @@ async function sendToAgent(
     emitTyped(text, id);
     // It may take its time, or ask something. Nothing said meanwhile depends on it.
     endHandover();
+    extensionCommands += 1;
   }
   const sent = own
     ? undefined
     : sentTexts.add({ text, expanded: expandedCommand(session, text), id });
-  const forwarded = await session.prompt(text, {
-    ...options,
-    images: images.length ? images : undefined,
-  });
+  const forwarded = await session
+    .prompt(text, { ...options, images: images.length ? images : undefined })
+    .finally(() => {
+      if (own) extensionCommands -= 1;
+    });
   // A command that had nothing to say to the agent.
   if (!forwarded && sent && sentTexts.drop(sent)) emitTyped(text, id);
   return forwarded;
@@ -2509,7 +2521,7 @@ async function handle(req: any): Promise<unknown> {
       // is nothing to steer yet.
       if (nowBusy && req.payload.whenBusy !== "queue" && !exclusiveCommand) {
         // An extension's command is code. Should it have something for the agent,
-        // that starts a run, which reopens the answer by itself.
+        // that reopens the answer: see `reopenAnswer`.
         if (!isExtensionCommand(session, promptText)) {
           finalizer!.steer(promptText);
           session.setAdvisorEnabled(false);
@@ -2777,13 +2789,6 @@ async function handle(req: any): Promise<unknown> {
       const p = pendingUi.get(String(req.payload.requestId));
       if (!p) return { ok: false };
       pendingUi.delete(String(req.payload.requestId));
-      // Whoever reads the history later has to see that it was answered.
-      emit({
-        type: "approval.resolved",
-        sessionId: boot.sessionId,
-        approvalId: String(req.payload.requestId),
-        optionId: req.payload.cancelled ? "cancelled" : "ok",
-      });
       p.resolve({ value: req.payload.value, cancelled: Boolean(req.payload.cancelled) });
       return { ok: true };
     }

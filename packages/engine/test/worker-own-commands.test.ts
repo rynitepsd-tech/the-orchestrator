@@ -39,8 +39,8 @@ function project(tag: string): string {
     join(path, ".claude", "commands", "fix.md"),
     "---\ndescription: Fix an issue\n---\nFix it with a test. Details: $ARGUMENTS\n",
   );
-  // Names OMP has too: a command, and another name for one.
-  for (const name of ["todo", "refresh"])
+  // Names OMP has too: a command, another name for one, and one that is code.
+  for (const name of ["todo", "refresh", "slow"])
     writeFileSync(
       join(path, ".claude", "commands", `${name}.md`),
       `---\ndescription: My own ${name}\n---\nMy own ${name}: $ARGUMENTS\n`,
@@ -50,6 +50,11 @@ function project(tag: string): string {
     join(path, ".omp", "extensions", "hello.ts"),
     `export default function (pi) {
   pi.registerCommand("hello", { description: "Say hello", handler: async () => {} });
+  pi.registerCommand("usage", { description: "", handler: async () => pi.sendUserMessage("no") });
+  pi.registerCommand("tell", {
+    description: "",
+    handler: async (args) => pi.sendUserMessage(args, { deliverAs: "steer" }),
+  });
 }
 `,
   );
@@ -201,6 +206,31 @@ test("a message sent right after Stop runs when the stopped one has settled", as
   expect(finishedFor(sessionId).map((e) => e.runState)).toEqual(["interrupted", "completed"]);
   expect(shown(sessionId).at(-1)).toBe(next);
 }, 90_000);
+
+test("an extension does not take the name of a built-in, and can reopen a finished answer", async () => {
+  const sessionId = await create({ projectPath: project("extension") });
+  await ask("session.prompt", { sessionId, text: "/usage" });
+  const said = () => eventsOfType(sessionId, "session.notice").map((e) => e.source);
+  expect(await waitFor(() => said().length > 0, 30_000)).toBe(true);
+  expect(said()).toEqual(["command"]);
+
+  const answer = (text: string) => ({
+    name: "submit_answer",
+    args: { requestId: "$requestId", text, dispositions: [] },
+  });
+  const first = {
+    calls: [{ name: "bash", args: { command: "sleep 4" } }, answer("The old answer.")],
+  };
+  await ask("session.prompt", { sessionId, text: script(first) });
+  const tasks = () => eventsOfType(sessionId, "task.updated").map((e) => e.task);
+  expect(await waitFor(() => tasks().some((t) => t.phase === "finalizing"), 30_000)).toBe(true);
+  await ask("session.prompt", {
+    sessionId,
+    text: `/tell ${script({ calls: [answer("The new answer.")] })}`,
+  });
+  expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
+  expect(tasks().at(-1)?.answer?.text).toBe("The new answer.");
+}, 120_000);
 
 test("the first message of a session, stopped at once, is given back or in the session", async () => {
   const sessionId = await create({ projectPath: project("first") });

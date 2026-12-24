@@ -93,7 +93,10 @@ async function rewindTo(
     const back = splitAttachments(res.editorText ?? item.text);
     st.giveBack(sessionId, {
       // The engine's copy has what looks like a credential cut out.
-      text: typedText({ text: back.typed }) === typedText(item) ? item.text : back.typed,
+      text:
+        typedText({ text: back.typed }) === typedText(item)
+          ? splitAttachments(item.text).typed
+          : back.typed,
       attachments: [...back.attachments, ...(res.attachments ?? [])],
     });
   });

@@ -411,9 +411,22 @@ export async function discoverSessions(projectPath?: string): Promise<Discovered
     return ok;
   };
 
-  // A session is saved with its first request. One that was stopped before it
-  // said anything has nothing to go back to.
-  const worthKeeping = (raw ?? []).filter((s) => !isEmptySession(s));
+  // A session is saved with its first request. One that was stopped before that
+  // said anything has nothing to go back to. OMP finds a lone picture without
+  // a reply empty as well, so look.
+  const found = raw ?? [];
+  const asked = await Promise.all(
+    found.map(
+      async (s) =>
+        !isEmptySession(s) ||
+        /"role":\s*"user"/.test(
+          await Bun.file(s.path)
+            .text()
+            .catch(() => ""),
+        ),
+    ),
+  );
+  const worthKeeping = found.filter((_, at) => asked[at]);
   return worthKeeping.map((s) => {
     const cwd = String(s.cwd ?? "");
     return {

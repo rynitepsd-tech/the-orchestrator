@@ -26,12 +26,17 @@ export function isExtensionCommand(
   return Boolean(session.extensionRunner?.getCommand(text.slice(1).split(" ", 1)[0]!));
 }
 
-/** What OMP makes of a command that is a text file. Undefined when `text` names none. */
+/**
+ * What OMP makes of a command that is a text file. Undefined when `text` names
+ * none, or one that is code: of two with the same name, that is the one to run.
+ */
 export function expandedCommand(
-  session: Pick<AgentSession, "slashCommands" | "promptTemplates">,
+  session: Pick<AgentSession, "customCommands" | "slashCommands" | "promptTemplates">,
   text: string,
 ): string | undefined {
   if (!text.startsWith("/")) return undefined;
+  const name = text.slice(1).split(" ", 1)[0];
+  if (session.customCommands.some(({ command }) => command.name === name)) return undefined;
   const command = expandSlashCommand(text, session.slashCommands);
   const expanded = expandPromptTemplate(command, [...session.promptTemplates]);
   return expanded === text ? undefined : expanded;

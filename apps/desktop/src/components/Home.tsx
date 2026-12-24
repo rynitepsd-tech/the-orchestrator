@@ -10,7 +10,7 @@
 import type { ApprovalMode, SessionLaunchConfig } from "@orchestrator/protocol";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { JSX } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../lib/attachments";
 import { composing } from "../lib/keys";
 import { effortName, modelLabel, modelMissing } from "../lib/models";
@@ -62,6 +62,15 @@ export function Home({
     () => kept?.projectPath || defaultProjectPath(useStore.getState()) || projects[0] || "",
   );
   const workspace = useWorkspaceChoice(projectPath, disabled);
+  // The store hears of it too. Otherwise "New session in …" for the folder it
+  // still remembers would look like no change, and the task would run here.
+  const choose = useCallback(
+    (path: string) => {
+      setProjectPath(path);
+      setLastProjectPath(path);
+    },
+    [setLastProjectPath],
+  );
   // "New session in this project" while Home is already open.
   const was = useRef(requested);
   useEffect(() => {
@@ -102,12 +111,12 @@ export function Home({
     seenRev.current = homeRev;
     const back = st.homeDraft;
     const { text, attachments } = draft.current;
-    // It was written for that folder. What is being written now is for this one.
-    if (back.projectPath && !text.trim() && !attachments.length) setProjectPath(back.projectPath);
+    // It was written for its own folder. What is being written now is for this one.
     setText((typed) => [back.text, typed].filter((t) => t.trim()).join("\n\n"));
     setAttachments((now) => [...back.attachments, ...now]);
     st.setHomeDraft(undefined);
-  }, [homeRev, setAttachments]);
+    if (back.projectPath && !text.trim() && !attachments.length) choose(back.projectPath);
+  }, [homeRev, setAttachments, choose]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   useAutosize(taRef, text, 320);
 
@@ -168,12 +177,6 @@ export function Home({
   };
 
   const pickProject = (value: string) => {
-    // The store hears of it too. Otherwise "New session in …" for the folder it
-    // still remembers would look like no change, and the task would run here.
-    const choose = (path: string) => {
-      setProjectPath(path);
-      setLastProjectPath(path);
-    };
     if (value !== BROWSE) return choose(value);
     void openDialog({ directory: true, multiple: false }).then((p) => {
       if (typeof p === "string") choose(p);
