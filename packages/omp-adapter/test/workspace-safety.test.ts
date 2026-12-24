@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { commitSelectedChanges } from "../src/ship";
+import { commitSelectedChanges, isPrimaryBranch } from "../src/ship";
 import { createWorkspace, integrateWorkspace, workspaceForSession } from "../src/workspace";
 
 const exec = promisify(execFile);
@@ -37,6 +37,13 @@ async function fixture() {
 }
 afterEach(async () => {
   for (const dir of owned.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+test("work on main moves to a new branch, also where the remote's default is another", () => {
+  expect(isPrimaryBranch("main", "develop")).toBe(true);
+  expect(isPrimaryBranch("develop", "develop")).toBe(true);
+  expect(isPrimaryBranch("master")).toBe(true);
+  expect(isPrimaryBranch("feat/x", "main")).toBe(false);
 });
 
 describe("managed workspaces", () => {

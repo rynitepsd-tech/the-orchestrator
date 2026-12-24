@@ -14,6 +14,11 @@
  * neither shape is present instead of quietly returning a default, so the
  * next reshaping fails a test rather than a user.
  */
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+
+/** What OMP's login flow asks and answers with, for the engine that drives it. */
+export type { OAuthLoginIdentity, OAuthPrompt } from "@oh-my-pi/pi-ai";
 
 /** Where a provider's working credential comes from, as OMP classifies it. */
 export interface CredentialOrigin {
@@ -124,6 +129,84 @@ export function oauthLogin(
   auth: AnyAuth,
 ): ((provider: string, ctrl: unknown) => Promise<unknown>) | undefined {
   return fn(ns(auth, "oauth"), "login") ?? fn(auth ?? undefined, "login");
+}
+
+/**
+ * The scopes of every stored OAuth login, `undefined` for one saved before OMP
+ * recorded them. Empty when the provider has no OAuth login.
+ */
+export function oauthLoginScopes(auth: AnyAuth, provider: string): Array<string | undefined> {
+  const list = fn(ns(auth, "credentials"), "list");
+  if (!list) return [];
+  const scopes: Array<string | undefined> = [];
+  for (const row of list(provider)) {
+    if (row?.credential?.type !== "oauth") continue;
+    scopes.push(typeof row.credential.scope === "string" ? row.credential.scope : undefined);
+  }
+  return scopes;
+}
+
+/** How long a provider may take to confirm a sign-out before the login is removed anyway. */
+const SIGN_OUT_TIMEOUT_MS = 15_000;
+
+/**
+ * Sign the provider out: end each OAuth login at the provider where OMP knows
+ * how (Google AI Ultra, whose terms expect it), then remove everything stored.
+ *
+ * OMP removes a login even when the provider refuses, and says why. The reason
+ * comes back so the caller can say that access may still be on over there.
+ * Throws when credentials cannot be removed at all.
+ */
+export async function signOutProvider(
+  auth: AnyAuth,
+  provider: string,
+): Promise<{ signOutError?: string }> {
+  // Another process may have stored a login since; its row id is needed here.
+  await reloadCredentials(auth);
+  const signOut = fn(ns(auth, "oauth"), "signOut");
+  const list = fn(ns(auth, "credentials"), "list");
+  let signOutError: string | undefined;
+  if (signOut && list) {
+    for (const row of list(provider)) {
+      if (row?.credential?.type !== "oauth") continue;
+      const result = await signOut(provider, row.id, {
+        signal: AbortSignal.timeout(SIGN_OUT_TIMEOUT_MS),
+      });
+      signOutError ??= result?.signOutError;
+    }
+  }
+  await removeCredentials(auth, provider);
+  return { signOutError };
+}
+
+/**
+ * Providers with a login this app cannot open.
+ *
+ * A signed `omp` may encrypt what it stores with a key in the macOS keychain
+ * (OMP 19.3+). The keychain gives that key only to programs of the same signer,
+ * and this app's engine is signed ad hoc, so OMP reads those rows as empty and
+ * leaves a line in its log. Without this check the provider would just look
+ * signed out, to someone who can use it in the terminal.
+ *
+ * Reads OMP's database directly because its API has no notion of it. Any
+ * surprise there means "nothing to report".
+ */
+export function sealedLoginProviders(dbPath: string): Set<string> {
+  if (!existsSync(dbPath)) return new Set();
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .query(
+        "SELECT DISTINCT provider FROM auth_credentials WHERE salt IS NOT NULL AND disabled_cause IS NULL",
+      )
+      .all() as Array<{ provider: string }>;
+    return new Set(rows.map((row) => row.provider));
+  } catch {
+    return new Set(); // a database from before encryption has no `salt` column
+  } finally {
+    db?.close();
+  }
 }
 
 /** Remove the provider's stored credentials. Throws when unsupported. */

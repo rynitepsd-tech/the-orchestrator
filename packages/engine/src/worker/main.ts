@@ -27,17 +27,19 @@
  * protocol either way. That is what the adapter boundary bought us.
  */
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
 import type { CustomToolContext, SessionEntry } from "@oh-my-pi/pi-coding-agent";
+import type {
+  ExtensionActions,
+  ExtensionContextActions,
+  ExtensionUISelectItem,
+} from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
+import type { ClientBridge } from "@oh-my-pi/pi-coding-agent/session/client-bridge";
 import {
   advisorUsageFromStats,
   contextUsageOf,
   EventMapper,
-  isInsideRoot,
   primaryUsageFromTurn,
-  realParentPath,
   replayEventsFromEntries,
-  slowModeAvailable,
   subagentUsageFromMessage,
   toOmpAdvisor,
 } from "@orchestrator/omp-adapter";
@@ -53,12 +55,42 @@ import {
   type UsageRecord,
 } from "@orchestrator/protocol";
 import { UsageAccumulator, usageKey } from "@orchestrator/usage";
+import {
+  describeBridgeCall,
+  installClientBridge,
+  mayRunUnasked,
+  ompApprovalCheck,
+  pathsOutsideProject,
+} from "./approval-bridge";
+import {
+  cancelRequiredJobs,
+  hasPendingWork,
+  runningJobs,
+  stopBackgroundCommands,
+} from "./background-jobs";
+import {
+  type BuiltinCommand,
+  type CommandHost,
+  type CommandResult,
+  parseBuiltinCommand,
+  runBuiltinCommand,
+} from "./builtin-commands";
 import { classifyError } from "./classify-error";
+import { type DialogOptions, selectRequest } from "./dialogs";
 import { EvidenceTracker } from "./evidence";
+import { fastModeState } from "./fast-mode";
 import type { AnswerSubmission, ReviewOwner, StoredTask } from "./finalization";
 import { ANSWER_ENTRY_TYPE, TASK_ENTRY_TYPE, TaskFinalizer } from "./finalization";
+import { backgroundJobs, cancelJob, watchJobs } from "./job-updates";
+import { mcpServers, restartMcpServer } from "./mcp-servers";
+import { replacedModelNotice, savedModel } from "./restored-model";
+import { runFailure } from "./run-outcome";
+import { saveImages } from "./saved-images";
 import { loadSettingLookup, settingOverrides } from "./settings-override";
+import { promptSkill, typedSkillPrompt, withTypedSkillPrompts } from "./skill-prompts";
+import { listSlashCommands } from "./slash-commands";
 import type { TestProvider } from "./supervisor";
+import { ToolRows } from "./tool-rows";
 
 // ---------------------------------------------------------------------------
 // Worker boot contract
@@ -105,6 +137,12 @@ for (const k of ["log", "info", "warn", "error", "debug"] as const) {
     );
 }
 
+// OMP rings the terminal when its `ask` tool wants an answer. That is a bare
+// control character on stdout, which glued itself to the next frame: the one
+// with the question, so the card never came up and the agent waited for good.
+// OMP's own RPC mode turns it off the same way.
+process.env.PI_NOTIFICATIONS = "off";
+
 const boot: WorkerBoot = JSON.parse(process.env.ORCHESTRATOR_WORKER_BOOT ?? "{}");
 if (!boot.sessionId) {
   err("missing ORCHESTRATOR_WORKER_BOOT");
@@ -143,6 +181,8 @@ const promptQueue: Array<{
   images: Array<{ type: "image"; data: string; mimeType: string }>;
 }> = [];
 const preexistingJobs = new Set<string>();
+/** Agent runs started so far; unchanged after a prompt that no model saw. */
+let agentRuns = 0;
 const pendingSubagents = new Set<string>();
 interface ReviewerIdentity extends ReviewOwner {
   advisorId: string;
@@ -176,6 +216,7 @@ const emit = (event: ProductEvent) => {
       : {}),
     ...(event.type === "task.updated" ? { userTurnId: event.task.requestId } : {}),
   };
+  if (event.type === "session.model") announcedModel = event.model;
   history.push(stamped);
   if (history.length > HISTORY_CAP) {
     history.splice(0, history.length - HISTORY_CAP);
@@ -257,6 +298,7 @@ const usageCtx = { sessionId: boot.sessionId, projectId: boot.projectId };
 let ompSessionId = "";
 let runState: RunState = "idle";
 let stateBeforeWaiting: RunState = "idle";
+let activityBeforeWaiting: string | undefined;
 const advisors = new Map<string, AdvisorConfig>();
 for (const a of boot.advisors ?? []) advisors.set(a.id, a);
 let approvalMode: ApprovalMode = boot.approvalMode ?? "always-ask";
@@ -268,7 +310,8 @@ const IDLE_HIBERNATE_MS = (() => {
   return Number.isFinite(raw) && raw >= 0 ? raw : 30 * 60_000;
 })();
 let lastActivityMs = Date.now();
-let hibernating = false;
+/** This process is about to exit, so it takes on nothing new. */
+let leaving = false;
 
 function setRunState(s: RunState, activity?: string): void {
   // Any state transition is activity — the idle-hibernation clock restarts.
@@ -280,6 +323,29 @@ function setRunState(s: RunState, activity?: string): void {
   if ((runState === "stopping" || runState === "interrupted") && s === "completed") return;
   runState = s;
   emit({ type: "session.state", sessionId: boot.sessionId, runState: s, activity });
+}
+
+/** Run `cancel` once when the signal aborts (now, if it already has). */
+function onAbort(signal: AbortSignal | undefined, cancel: () => void): void {
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
+}
+
+/** The model the host was last told about; `emit` keeps it. */
+let announcedModel: string | undefined;
+
+/**
+ * Tell the host when the session runs on another model than it last heard.
+ * OMP can switch by itself: a fallback, the return from one, an agent changing
+ * its own model. None of its events carry the result (`model_changed` is bare,
+ * a fallback may be an advisor's), so the live session is what counts.
+ */
+function announceModel(reason: string): void {
+  const { model } = session;
+  if (!model) return;
+  const key = `${model.provider}/${model.id}`;
+  if (key === announcedModel) return;
+  emit({ type: "session.model", sessionId: boot.sessionId, model: key, automatic: true, reason });
 }
 
 const OMP = await import("@oh-my-pi/pi-coding-agent");
@@ -384,7 +450,7 @@ for (const p of boot.testProviders ?? []) {
   } as never);
 }
 
-function resolveModel(key?: string): unknown {
+function resolveModel(key?: string) {
   if (!key) return undefined;
   const i = key.indexOf("/");
   if (i < 0) return undefined;
@@ -483,15 +549,13 @@ finalizer = new TaskFinalizer({
     }
   },
   async settleWork() {
-    const deadline = Date.now() + ADVISOR_CATCHUP_MS;
+    let deadline = Date.now() + ADVISOR_CATCHUP_MS;
     while (!stopped && Date.now() < deadline) {
-      const snapshot = session.getAsyncJobSnapshot();
-      const pending = snapshot?.running.some((job) => !preexistingJobs.has(job.id));
+      // The limit is for work that hangs, not for how long the user is away.
+      if (waitingForUser()) deadline = Date.now() + ADVISOR_CATCHUP_MS;
       if (
-        !pending &&
+        !hasPendingWork(session, preexistingJobs) &&
         pendingSubagents.size === 0 &&
-        !snapshot?.delivery.queued &&
-        !snapshot?.delivery.delivering &&
         !session.isStreaming
       )
         return true;
@@ -504,6 +568,7 @@ finalizer = new TaskFinalizer({
   async revise(instruction) {
     if (stopped) throw new Error("Stopped work cannot restart automatically.");
     beginTurn();
+    const before = session.getLastAssistantMessage();
     await session.sendCustomMessage(
       {
         customType: "orchestrator.finalize",
@@ -515,6 +580,8 @@ finalizer = new TaskFinalizer({
       { triggerTurn: true },
     );
     await session.waitForIdle();
+    const failure = runFailure(session, before);
+    if (failure && !finalizer!.hasCandidate) throw new Error(failure);
   },
   evidence(requestId) {
     return evidenceTracker.refresh(requestId);
@@ -532,7 +599,8 @@ const settingsOverride = settingOverrides(settings, await loadSettingLookup());
  * destructive file operations (delete, move, an edit that deletes or moves);
  * everything else — write, plain edits, eval, browser, computer, MCP… — is
  * gated by OMP's TIER system, which prompts through the extension UI
- * (`uiContext.approve`). Both read `tools.approvalMode`, a setting that
+ * (`uiContext.approve`), once `installClientBridge` has kept it from being
+ * routed to the bridge as well. Both read `tools.approvalMode`, a setting that
  * defaults to yolo. Overriding it (runtime-only, never persisted; one session
  * per process makes the singleton per-session) is what makes the session's
  * approval mode actually mean something.
@@ -588,6 +656,25 @@ try {
   err(`plain session titles could not be requested: ${String(e)}`);
 }
 
+// The engine tells OMP how to start its worker threads (hostOmpWorkers in
+// ../main.ts), which also lets it move subagents onto them once many run at
+// once. Nothing here has been run that way, so they stay in this process.
+try {
+  settingsOverride.overrideVerified("task.workerThreads", 0);
+} catch (e) {
+  err(`subagent worker threads could not be turned off: ${String(e)}`);
+}
+
+// A resumed session asks for the model it was saved with. When that one is
+// gone OMP takes another, unless the user turned `retry.modelFallback` off.
+// That setting is about switching after a provider error, and here it would
+// only make the conversation impossible to open. So it is on until the session
+// exists. The user reads which model it is (below) before sending anything.
+const resumedModel = boot.resumeSessionPath && !bootModel ? savedModel(sessionManager) : undefined;
+const allowRestoreFallback =
+  resumedModel !== undefined && settingsOverride.read("retry.modelFallback") === false;
+if (allowRestoreFallback) settingsOverride.override("retry.modelFallback", true);
+
 const created = await OMP.createAgentSession({
   cwd: boot.projectPath, // always explicit; never setProjectDir/process.chdir
   agentDir: boot.agentDir,
@@ -602,6 +689,9 @@ const created = await OMP.createAgentSession({
       name: "submit_answer",
       label: "Stage user answer",
       loadMode: "essential",
+      // It only hands the answer to this harness. A tool that does not say so
+      // counts as one that runs commands, and every request would end on a card.
+      approval: "read",
       description:
         "Explicitly stage the complete user-facing answer for the active harness request. Does not publish until required work and advisor review settle. Use the requestId supplied by the harness. Supply finding IDs, their reviewed revision, and concrete disposition rationales; never replace an answer with a reply to a reviewer.",
       parameters: OMP.z.object({
@@ -623,17 +713,19 @@ const created = await OMP.createAgentSession({
         context: CustomToolContext,
         signal?: AbortSignal,
       ) {
+        // Since 19.4.2 the calls of one message start together, so a check the
+        // agent runs right before submitting would still be running here.
+        const earlier = context.toolCall?.earlierSettled?.(() => true);
+        if (earlier) {
+          const aborted = Promise.withResolvers<void>();
+          onAbort(signal, aborted.resolve);
+          await Promise.race([earlier, aborted.promise]);
+        }
         if (signal?.aborted || stopped) throw new Error("Stopped work cannot submit an answer.");
         if (context.sessionManager.getSessionId() !== sessionManager.getSessionId()) {
           throw new Error("Only the primary session may stage the user-facing answer.");
         }
-        const jobs = session.getAsyncJobSnapshot();
-        if (
-          pendingSubagents.size ||
-          jobs?.running.some((job) => !preexistingJobs.has(job.id)) ||
-          jobs?.delivery.queued ||
-          jobs?.delivery.delivering
-        ) {
+        if (pendingSubagents.size || hasPendingWork(session, preexistingJobs)) {
           throw new Error(
             "Required finite work or its result delivery remains pending. Wait for it, inspect the results, then submit the answer.",
           );
@@ -659,6 +751,9 @@ const created = await OMP.createAgentSession({
   autoApprove: boot.autoApprove,
   hasUI: true,
   autoTitle,
+  // A background command with a finite `timeout` is work the task waits for;
+  // one without is a server (see background-jobs.ts).
+  waitShellJobs: true,
   // Only an explicit primary-authored submission may become the canonical answer.
   appendSystemPrompt:
     "Advisor agents may interject visible review notes as <advisory> messages. " +
@@ -684,6 +779,7 @@ const created = await OMP.createAgentSession({
     "enumerating more than three parallel items.",
 } as never);
 const session = created.session;
+if (allowRestoreFallback) settingsOverride.overrideVerified("retry.modelFallback", false);
 // The host owns all revision starts. Preserve advisor cards instead of allowing
 // upstream blocker notes to launch hidden primary turns after Stop/publication.
 session.prepareForHeadlessAdvisorDrain();
@@ -712,7 +808,7 @@ function requireCap(name: keyof typeof sessionCaps, what: string): void {
   }
 }
 
-const mcpManager: any = (created as any).mcpManager;
+const mcpManager = created.mcpManager;
 // The session's own bus — subagent lifecycle/progress/event channels are
 // published here (task/types.ts upstream). Process isolation means it is
 // already scoped to exactly this session.
@@ -723,18 +819,7 @@ ompSessionId = String((session as any).sessionId ?? "");
 // in its launch config (the session header decides), so without this the
 // engine-side summary — and the provider auth gate that reads it at prompt
 // time — would never learn which provider this session bills against.
-{
-  const bootedModel: any = (session as any).model;
-  if (bootedModel?.provider && bootedModel?.id) {
-    emit({
-      type: "session.model",
-      sessionId: boot.sessionId,
-      model: `${bootedModel.provider}/${bootedModel.id}`,
-      automatic: true,
-      reason: "boot",
-    });
-  }
-}
+announceModel("boot");
 
 // ---------------------------------------------------------------------------
 // Interaction bridges (approvals + extension UI)
@@ -758,125 +843,72 @@ const interactionId = (prefix: string) =>
 function enterWaiting(): void {
   if (runState !== "waiting") {
     stateBeforeWaiting = runState;
+    activityBeforeWaiting = undefined;
     setRunState("waiting");
   }
+}
+
+/** A card is open: the user is what the session waits for. */
+const waitingForUser = () =>
+  runState === "waiting" && (pendingApprovals.size > 0 || pendingUi.size > 0);
+
+/** What the agent is doing, as the state of the request it works for. */
+function reportActivity(state: RunState, activity?: string): void {
+  // The agent has stopped, the request has not: a job or a subagent it left
+  // running will wake it. "idle" would take the Stop button away until then.
+  const paused = state === "idle" && ownedRun && !stopped;
+  const now = paused ? "thinking" : state;
+  const what = paused ? "Waiting for background work" : activity;
+  // A shell command goes to the background as soon as something in it asks
+  // (19.8), and the agent carries on beside the open card.
+  if (waitingForUser()) {
+    stateBeforeWaiting = now;
+    activityBeforeWaiting = what;
+    return;
+  }
+  setRunState(now, what);
 }
 
 function leaveWaiting(): void {
   if (runState === "waiting" && pendingApprovals.size === 0 && pendingUi.size === 0) {
     // The turn is still running; restore the pre-prompt activity state.
-    setRunState(stateBeforeWaiting === "waiting" ? "tool" : stateBeforeWaiting);
+    setRunState(
+      stateBeforeWaiting === "waiting" ? "tool" : stateBeforeWaiting,
+      activityBeforeWaiting,
+    );
   }
 }
 
-/**
- * Approval policy applied on top of upstream's ClientBridge permission gate.
- * The gate consults the bridge for bash and for destructive file operations
- * (delete, move, an edit that deletes or moves a file — acp-permission-gate.ts).
- *
- *  - bash:  OMP resolves it first (the session's approval mode, the user's own
- *           `bash.patterns` rules, critical commands) and only reaches the
- *           bridge when that resolution says "ask". A bash request is therefore
- *           never auto-allowed here — in any mode.
- *  - "always-ask": every bridged call prompts the host.
- *  - "write":      a destructive edit auto-allows; delete and move still
- *                  prompt — same destructive effect as `bash rm`.
- *  - "yolo":       file operations the bridge still sees auto-allow. Explicit
- *                  user choice — never a silent default.
- *
- * Path scoping cuts across the modes for the calls the bridge sees: a file
- * operation whose target resolves outside the project folder prompts even in
- * yolo. It is a guardrail, not a sandbox — OMP only consults the bridge for
- * the operations above, and not at all for file tools in a session that is in
- * yolo when its tools are bound.
- */
-const PATHY_INPUT_KEYS = [
-  "path",
-  "file_path",
-  "filePath",
-  "old_path",
-  "new_path",
-  "oldPath",
-  "newPath",
-  "source",
-  "destination",
-] as const;
-
-const projectRootReal = (() => {
-  try {
-    return realpathSync(boot.projectPath);
-  } catch {
-    return boot.projectPath;
-  }
-})();
-
-/** Target paths in a tool call that resolve outside the project folder. */
-function pathsOutsideProject(rawInput: unknown): string[] {
-  if (!rawInput || typeof rawInput !== "object") return [];
-  const out: string[] = [];
-  for (const k of PATHY_INPUT_KEYS) {
-    const v = (rawInput as Record<string, unknown>)[k];
-    if (typeof v !== "string" || !v) continue;
-    // Symlink-resolve the nearest existing ancestor so a link inside the
-    // project cannot smuggle a write outside it.
-    const real = realParentPath(resolve(boot.projectPath, v));
-    if (!isInsideRoot(real, projectRootReal)) out.push(v);
-  }
-  return out;
-}
-
-function policyAllows(toolCall: { toolName: string; rawInput?: unknown }): boolean {
-  if (approvalMode === "always-ask") return false;
-  if (toolCall.toolName === "bash") return false;
-  if (pathsOutsideProject(toolCall.rawInput).length > 0) return false;
-  if (approvalMode === "yolo") return true;
-  return toolCall.toolName === "edit" || toolCall.toolName === "write";
-}
-
-/** Run `cancel` once when any of the given signals aborts (now, if one already has). */
-function onAnyAbort(signals: Array<AbortSignal | undefined>, cancel: () => void): void {
-  for (const signal of signals) {
-    if (!signal) continue;
-    if (signal.aborted) {
-      cancel();
-      return;
+const projectRoot = {
+  path: boot.projectPath,
+  real: (() => {
+    try {
+      return realpathSync(boot.projectPath);
+    } catch {
+      return boot.projectPath;
     }
-    signal.addEventListener("abort", cancel, { once: true });
-  }
-}
+  })(),
+};
+const ompAllows = ompApprovalCheck(session, settings);
+const toolRows = new ToolRows();
 
-const clientBridge = {
+const clientBridge: ClientBridge = {
   capabilities: { requestPermission: true },
-  requestPermission: async (
-    toolCall: { toolCallId: string; toolName: string; title: string; rawInput?: unknown },
-    options: Array<{ optionId: string; name: string; kind: string }>,
-    signal?: AbortSignal,
-    // Aborted when the user steers the turn while the card is open: OMP has
-    // already moved on, so the card must close rather than linger unanswerable.
-    steeringSignal?: AbortSignal,
-  ): Promise<
-    { outcome: "cancelled" } | { outcome: "selected"; optionId: string; kind?: string }
-  > => {
-    if (policyAllows(toolCall)) {
+  // The signal aborts when the turn does, and when the user steers it while
+  // the card is open: OMP has already moved on, so the card must close rather
+  // than linger unanswerable.
+  requestPermission: async (toolCall, options, signal) => {
+    const outside = toolCall.toolName === "bash" ? [] : pathsOutsideProject(toolCall, projectRoot);
+    if (mayRunUnasked(toolCall, approvalMode, outside, ompAllows)) {
       return { outcome: "selected", optionId: "allow_once", kind: "allow_once" };
     }
     const approvalId = interactionId("appr");
-    const escaped = toolCall.toolName === "bash" ? [] : pathsOutsideProject(toolCall.rawInput);
-    const detail =
-      toolCall.toolName === "bash" && toolCall.rawInput && typeof toolCall.rawInput === "object"
-        ? String((toolCall.rawInput as Record<string, unknown>).command ?? "")
-        : escaped.length > 0
-          ? // Say WHY this is asking even in a permissive mode.
-            `Outside the project folder: ${escaped.join(", ")}`
-          : undefined;
-
     emit({
       type: "approval.request",
       sessionId: boot.sessionId,
       approvalId,
-      toolName: toolCall.toolName,
-      summary: toolCall.title,
-      detail,
+      callId: toolRows.owner(toolCall.toolCallId),
+      ...describeBridgeCall(toolCall, outside),
       options: options.map((o) => ({
         id: o.optionId,
         label: o.name,
@@ -888,7 +920,7 @@ const clientBridge = {
 
     const result = await new Promise<{ optionId: string } | { cancelled: true }>((resolve) => {
       pendingApprovals.set(approvalId, { resolve });
-      onAnyAbort([signal, steeringSignal], () => {
+      onAbort(signal, () => {
         if (pendingApprovals.delete(approvalId)) resolve({ cancelled: true });
       });
     });
@@ -906,7 +938,7 @@ const clientBridge = {
     return { outcome: "selected", optionId: result.optionId, kind };
   },
 };
-(session as any).setClientBridge?.(clientBridge);
+installClientBridge(session, clientBridge);
 
 /** What OMP's tier gate hands `ExtensionUIContext.approve()` (extensions/types.ts upstream). */
 interface TierApprovalPrompt {
@@ -934,7 +966,7 @@ type TierApprovalAnswer =
  */
 async function requestTierApproval(
   prompt: TierApprovalPrompt,
-  signal?: AbortSignal,
+  dialogOptions?: DialogOptions,
 ): Promise<TierApprovalAnswer> {
   const [head = "", ...rest] = String(prompt?.full ?? "").split("\n");
   const toolName = head.replace(/^Allow tool:\s*/, "").trim() || "tool";
@@ -944,6 +976,9 @@ async function requestTierApproval(
     type: "approval.request",
     sessionId: boot.sessionId,
     approvalId,
+    // A tool run from a shell command or an eval cell has no card of its own,
+    // so point at the call that started it.
+    callId: dialogOptions?.parentToolCallId ?? dialogOptions?.toolCallId,
     toolName,
     summary: head,
     detail: rest.join("\n").trim() || undefined,
@@ -974,7 +1009,7 @@ async function requestTierApproval(
   enterWaiting();
   const result = await new Promise<{ optionId: string } | { cancelled: true }>((resolve) => {
     pendingApprovals.set(approvalId, { resolve });
-    onAnyAbort([signal], () => {
+    onAbort(dialogOptions?.signal, () => {
       if (pendingApprovals.delete(approvalId)) resolve({ cancelled: true });
     });
   });
@@ -1007,14 +1042,16 @@ function requestUi<T>(
   extensionName: string,
   fallback: T,
   map: (r: { value: unknown; cancelled: boolean }) => T,
-  signal?: AbortSignal,
+  dialogOptions?: DialogOptions,
 ): Promise<T> {
   const requestId = interactionId("ui");
   emit({ type: "extension.ui.request", sessionId: boot.sessionId, requestId, extensionName, ui });
   enterWaiting();
   return new Promise<T>((resolve) => {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     pendingUi.set(requestId, {
       resolve: (r) => {
+        clearTimeout(deadline);
         leaveWaiting();
         try {
           resolve(map(r));
@@ -1027,7 +1064,7 @@ function requestUi<T>(
     // deadline, a steer that superseded the question). Settle the card too —
     // the host reuses approval.resolved for interaction cards — or it would
     // sit in the transcript looking answerable with nothing waiting on it.
-    onAnyAbort([signal], () => {
+    const close = () => {
       const pending = pendingUi.get(requestId);
       if (!pending) return;
       pendingUi.delete(requestId);
@@ -1038,59 +1075,33 @@ function requestUi<T>(
         optionId: "cancelled",
       });
       pending.resolve({ value: undefined, cancelled: true });
-    });
+    };
+    onAbort(dialogOptions?.signal, close);
+    // A dialog with a deadline is OMP's to answer once it passes: it takes an
+    // unanswered consent as "no", and submits an `ask` form as it stands when
+    // the user set `ask.timeout`. It has to be told that this was the clock.
+    if (dialogOptions?.timeout && pendingUi.has(requestId)) {
+      deadline = setTimeout(() => {
+        dialogOptions.onTimeout?.();
+        close();
+      }, dialogOptions.timeout);
+      dialogOptions.onTimeoutStart?.();
+    }
   });
 }
 
-/** The slice of OMP's `ExtensionUIDialogOptions` a desktop host can honour. */
-interface DialogOptions {
-  signal?: AbortSignal;
-  secret?: boolean;
-  /** `ask`'s multi-select fallback: rows `< markableCount` are checkboxes. */
-  selectionMarker?: string;
-  checkedIndices?: number[];
-  markableCount?: number;
-}
-
 const uiContext: any = {
-  // Dialog timeouts should not start while the request is queued behind
-  // another session's dialog in the host.
+  // `requestUi` runs the countdown, from the moment the card is shown.
   timeoutStartsOnPresentation: true,
 
-  select: (
-    title: string,
-    options: Array<{ label?: string; value?: string } | string>,
-    dialogOptions?: DialogOptions,
-  ) => {
-    // OMP's `ask` tool walks a form one field at a time on hosts without a
-    // form surface. A multi-select field is a select re-shown after every
-    // toggle; mark the checked rows so the state survives each round trip.
-    // The id stays the bare label — that is what OMP matches the answer on.
-    const checked =
-      dialogOptions?.selectionMarker === "checkbox"
-        ? new Set(dialogOptions.checkedIndices ?? [])
-        : undefined;
-    const markable = dialogOptions?.markableCount ?? Number.POSITIVE_INFINITY;
-    return requestUi(
-      {
-        kind: "select",
-        title,
-        options: (options ?? []).map((o, i) => {
-          const id = typeof o === "string" ? o : String(o.value ?? o.label ?? i);
-          const label = typeof o === "string" ? o : String(o.label ?? o.value ?? i);
-          return {
-            id,
-            label: checked && i < markable ? `${checked.has(i) ? "☑" : "☐"} ${label}` : label,
-          };
-        }),
-        multi: false,
-      },
+  select: (title: string, options: ExtensionUISelectItem[], dialogOptions?: DialogOptions) =>
+    requestUi(
+      selectRequest(title, options, dialogOptions),
       "extension",
       undefined,
       (r) => (r.cancelled ? undefined : (r.value as string)),
-      dialogOptions?.signal,
-    );
-  },
+      dialogOptions,
+    ),
 
   confirm: (title: string, message: string, dialogOptions?: DialogOptions) =>
     requestUi(
@@ -1098,7 +1109,7 @@ const uiContext: any = {
       "extension",
       false,
       (r) => (r.cancelled ? false : Boolean(r.value)),
-      dialogOptions?.signal,
+      dialogOptions,
     ),
 
   input: (title: string, placeholder?: string, dialogOptions?: DialogOptions) =>
@@ -1107,7 +1118,7 @@ const uiContext: any = {
       "extension",
       undefined,
       (r) => (r.cancelled ? undefined : String(r.value ?? "")),
-      dialogOptions?.signal,
+      dialogOptions,
     ),
 
   editor: (title: string, prefill?: string, dialogOptions?: DialogOptions) =>
@@ -1116,13 +1127,13 @@ const uiContext: any = {
       "extension",
       undefined,
       (r) => (r.cancelled ? undefined : String(r.value ?? "")),
-      dialogOptions?.signal,
+      dialogOptions,
     ),
 
   // OMP's tier gate. Defining this is what makes OMP hand over the structured
   // prompt (session choice, remembered grants) instead of a generic select.
   approve: (prompt: TierApprovalPrompt, dialogOptions?: DialogOptions) =>
-    requestTierApproval(prompt, dialogOptions?.signal),
+    requestTierApproval(prompt, dialogOptions),
 
   notify: (message: string, type?: "info" | "warning" | "error") => {
     emit({
@@ -1191,63 +1202,73 @@ const uiContext: any = {
  * reload) are deliberately NOT provided: this worker owns exactly one session
  * file, and an extension command must not swap it out from under the engine.
  */
+const extensionSends = new Set<Promise<unknown>>();
 async function initializeExtensionRunner(): Promise<void> {
-  const s: any = session;
-  const runner = s.extensionRunner;
-  if (!runner || typeof runner.initialize !== "function") return;
-  const [{ runExtensionCompact, runExtensionSetModel }, { getSessionSlashCommands }] =
-    await Promise.all([
-      import("@oh-my-pi/pi-coding-agent/extensibility/extensions/compact-handler"),
-      import("@oh-my-pi/pi-coding-agent/extensibility/extensions/get-commands-handler"),
-    ]);
-  const reportSend = (what: string) => (e: unknown) =>
-    err(`extension ${what} failed: ${String((e as Error)?.message ?? e)}`);
-  runner.initialize(
-    {
-      sendMessage: (message: unknown, options: unknown) => {
-        s.sendCustomMessage(message, options).catch(reportSend("sendMessage"));
-      },
-      sendUserMessage: (content: unknown, options: unknown) => {
-        s.sendUserMessage(content, options).catch(reportSend("sendUserMessage"));
-      },
-      appendEntry: (customType: string, data: unknown) => {
-        sessionManager.appendCustomEntry(customType, data as never);
-      },
-      setLabel: (targetId: string, label: string | undefined) => {
-        (sessionManager as any).appendLabelChange?.(targetId, label);
-      },
-      getActiveTools: () => s.getEnabledToolNames(),
-      getAllTools: () => s.getAllToolInfos(),
-      setActiveTools: (names: string[]) => s.setActiveToolsByName(names),
-      getCommands: () => getSessionSlashCommands(s),
-      setModel: (model: unknown) => runExtensionSetModel(s, model as never),
-      getThinkingLevel: () => s.thinkingLevel,
-      setThinkingLevel: (level: unknown) => s.setThinkingLevel(level),
-      getServiceTiers: () => s.serviceTierByFamily,
-      setServiceTier: (family: unknown, tier: unknown) => s.setServiceTierFamily(family, tier),
-      getSessionName: () => sessionManager.getSessionName(),
-      setSessionName: async (name: string) => {
-        await sessionManager.setSessionName(name, "user");
-      },
+  const runner = session.extensionRunner;
+  if (!runner) return;
+  const [
+    { runExtensionCompact, runExtensionSetModel },
+    { getSessionSlashCommands },
+    { computeSessionContextBreakdownWithSavings },
+  ] = await Promise.all([
+    import("@oh-my-pi/pi-coding-agent/extensibility/extensions/compact-handler"),
+    import("@oh-my-pi/pi-coding-agent/extensibility/extensions/get-commands-handler"),
+    import("@oh-my-pi/pi-coding-agent/session/context-usage-runtime"),
+  ]);
+  const track = (what: string, task: Promise<unknown>) => {
+    extensionSends.add(task);
+    task
+      .catch((e) => err(`extension ${what} failed: ${String((e as Error)?.message ?? e)}`))
+      .finally(() => extensionSends.delete(task));
+  };
+  // Typed on purpose: OMP builds a command's context from these and rejects
+  // the whole prompt when one it needs is missing, as `getSkills` was after
+  // 19.4.3. An addition upstream should fail the type check, not a command.
+  const actions: ExtensionActions = {
+    sendMessage: (message, options) =>
+      track("sendMessage", session.sendCustomMessage(message, options)),
+    sendUserMessage: (content, options) => {
+      const task = session.sendUserMessage(content, options);
+      track("sendUserMessage", task);
+      return task;
     },
-    {
-      getModel: () => s.model,
-      isIdle: () => !s.isStreaming,
-      abort: () => s.abort({ reason: OMP.USER_INTERRUPT_LABEL }),
-      hasPendingMessages: () => s.queuedMessageCount > 0,
-      // The engine owns this worker's lifetime; an extension cannot end it.
-      shutdown: () => {},
-      getContextUsage: () => s.getContextUsage(),
-      getSystemPrompt: () => s.systemPrompt,
-      runEphemeralTurn: (args: unknown) => s.runEphemeralTurn(args),
-      compact: (instructionsOrOptions: unknown) =>
-        runExtensionCompact(s, instructionsOrOptions as never),
+    appendEntry: (customType, data) => {
+      sessionManager.appendCustomEntry(customType, data);
     },
-    undefined,
-    uiContext,
-    "rpc",
-  );
-  runner.onError?.((e: unknown) => err(`extension error: ${JSON.stringify(e)}`));
+    setLabel: (targetId, label) => {
+      sessionManager.appendLabelChange(targetId, label);
+    },
+    getActiveTools: () => session.getEnabledToolNames(),
+    getAllTools: () => session.getAllToolInfos(),
+    setActiveTools: (names) => session.setActiveToolsByName(names),
+    getCommands: () => getSessionSlashCommands(session),
+    setModel: (model) => runExtensionSetModel(session, model),
+    getThinkingLevel: () => session.thinkingLevel,
+    setThinkingLevel: (level) => session.setThinkingLevel(level),
+    getServiceTiers: () => session.serviceTierByFamily,
+    setServiceTier: (family, tier) => session.setServiceTierFamily(family, tier),
+    getSessionName: () => sessionManager.getSessionName(),
+    setSessionName: async (name) => {
+      await sessionManager.setSessionName(name, "user");
+    },
+  };
+  const contextActions: ExtensionContextActions = {
+    getModel: () => session.model,
+    isIdle: () => !session.isStreaming,
+    abort: () => session.abort({ reason: OMP.USER_INTERRUPT_LABEL }),
+    hasPendingMessages: () => session.queuedMessageCount > 0,
+    // The engine owns this worker's lifetime; an extension cannot end it.
+    shutdown: () => {},
+    getContextUsage: () => session.getContextUsage(),
+    getContextBreakdown: () => computeSessionContextBreakdownWithSavings(session),
+    getSystemPrompt: () => session.systemPrompt,
+    getSkills: () => session.skills,
+    setSkillHidden: (name, hidden) => session.setSkillHidden(name, hidden),
+    runEphemeralTurn: (args) => session.runEphemeralTurn(args),
+    compact: (instructionsOrOptions) => runExtensionCompact(session, instructionsOrOptions),
+  };
+  runner.initialize(actions, contextActions, undefined, uiContext, "rpc");
+  runner.onError((e) => err(`extension error: ${JSON.stringify(e)}`));
   await runner.emit({ type: "session_start" });
 }
 try {
@@ -1264,12 +1285,23 @@ try {
 
 const mapper = new EventMapper({
   sessionId: boot.sessionId,
-  onRunState: setRunState,
+  onRunState: reportActivity,
   sourceEntryId(message) {
     const leaf = sessionManager.getLeafEntry();
     return leaf?.type === "message" && leaf.message === message ? leaf.id : undefined;
   },
 });
+
+/** Messages the user sent that OMP does not report as one: skills, own commands. */
+let typedMessages = 0;
+function emitTyped(text: string): void {
+  emit({
+    type: "user.message",
+    sessionId: boot.sessionId,
+    messageId: `${boot.sessionId}:typed${++typedMessages}`,
+    text,
+  });
+}
 
 // --- streaming coalescing -------------------------------------------------
 const textBuf = new Map<string, string>();
@@ -1323,14 +1355,20 @@ function emitContext(): void {
   if (ctx) emit({ type: "context.update", sessionId: boot.sessionId, context: ctx });
 }
 
-function emitFastMode(): void {
-  const s: any = session;
-  emit({
-    type: "session.fastMode",
-    sessionId: boot.sessionId,
-    enabled: Boolean(s.isFastModeEnabled?.()),
-    active: Boolean(s.isFastModeActive?.()),
-  });
+let lastFastMode = "";
+function emitFastMode(force = false): void {
+  const state = fastModeState(session);
+  const key = JSON.stringify(state);
+  if (!force && key === lastFastMode) return;
+  lastFastMode = key;
+  emit({ type: "session.fastMode", sessionId: boot.sessionId, ...state });
+}
+
+/** Turn fast mode on or off for the current model. False when it has none. */
+function applyFastMode(enabled: boolean): boolean {
+  const ok = session.setFastMode(enabled);
+  emitFastMode(true);
+  return ok;
 }
 
 /**
@@ -1346,7 +1384,7 @@ function emitFastMode(): void {
 function applySlowMode(enabled: boolean): boolean {
   const s: any = session;
   const model = s.model;
-  if (!slowModeAvailable(model)) return false;
+  if (!session.isSlowModeSupported()) return false;
   if (model?.provider === "anthropic") {
     try {
       settingsOverride.overrideVerified("providers.anthropic.slowMode", enabled ? "auto" : "off");
@@ -1371,7 +1409,7 @@ function applySlowMode(enabled: boolean): boolean {
 /** Slow-mode state for the current model; label is OMP's live Claude-lane status. */
 function slowModeState(): { enabled: boolean; available: boolean; label?: string } {
   const s: any = session;
-  const available = slowModeAvailable(s.model);
+  const available = session.isSlowModeSupported();
   let label: string | undefined;
   try {
     label = s.getAnthropicSlowModeLabel?.() || undefined;
@@ -1418,9 +1456,38 @@ function emitExtendedContext(): void {
  * means. Every change re-announces both, plus the effective context window.
  */
 function emitModelModes(): void {
-  emitFastMode();
+  emitFastMode(true);
   emitSlowMode(true);
   emitExtendedContext();
+}
+
+/** Switch the session to a model the user chose, and say so. */
+async function switchModel(
+  model: NonNullable<typeof session.model>,
+  thinkingLevel?: Parameters<typeof session.setThinkingLevel>[0],
+): Promise<string> {
+  const key = `${model.provider}/${model.id}`;
+  // OMP reports the switch while it happens; this one is the user's own
+  // and is announced as such below.
+  const previous = announcedModel;
+  announcedModel = key;
+  try {
+    await session.setModel(model);
+  } catch (e) {
+    announcedModel = previous;
+    throw e;
+  }
+  if (thinkingLevel) session.setThinkingLevel(thinkingLevel);
+  emit({
+    type: "session.model",
+    sessionId: boot.sessionId,
+    model: key,
+    thinkingLevel,
+    automatic: false,
+  });
+  emitModelModes();
+  emitContext();
+  return key;
 }
 
 /** Wait for OMP's async extended-context rebind to move the live window. */
@@ -1627,6 +1694,7 @@ function scanForPreviewUrl(text: string | undefined): void {
 
 session.subscribe((ev: any) => {
   if (ev?.type === "agent_start") {
+    agentRuns += 1;
     session.prepareForHeadlessAdvisorDrain();
     if (stopped || finalizer?.current?.answer) {
       session.clearQueue({ forInterrupt: true });
@@ -1648,7 +1716,18 @@ session.subscribe((ev: any) => {
     if (surfacedAdvisorCards.has(key)) return;
     surfacedAdvisorCards.add(key);
   }
+  if (ev?.type === "message_start") {
+    const typed = typedSkillPrompt(ev.message);
+    if (typed !== undefined) {
+      flush();
+      emitTyped(typed);
+      return;
+    }
+  }
   for (const o of mapper.map(ev)) {
+    if (o.type === "session.model") continue; // announceModel reads the live session
+    if (o.type === "session.state" && waitingForUser()) continue; // reportActivity keeps it
+    toolRows.observe(o);
     if (
       o.type === "tool.start" &&
       o.toolName !== "submit_answer" &&
@@ -1666,7 +1745,7 @@ session.subscribe((ev: any) => {
       scheduleFlush();
       continue;
     }
-    if (o.type === "tool.update") scanForPreviewUrl(o.outputDelta);
+    if (o.type === "tool.update") scanForPreviewUrl(o.output);
     else if (o.type === "tool.end") scanForPreviewUrl(o.output);
     flush();
     emit(o);
@@ -1686,13 +1765,22 @@ session.subscribe((ev: any) => {
     refreshAdvisors();
     emitUsage();
     emitContext();
+    // Both follow what the provider just did: a plan without the fast tier is
+    // served at normal speed, a Claude limit starts its low-priority stage.
+    emitFastMode();
     emitSlowMode();
     checkPersisted();
   }
   // Upstream model switches (fallbacks, rollbacks) change what fast/slow mode
   // and the context window mean for this session.
-  if (ev?.type === "model_changed" || ev?.type === "retry_fallback_applied") {
+  if (
+    ev?.type === "model_changed" ||
+    ev?.type === "retry_fallback_applied" ||
+    ev?.type === "retry_fallback_succeeded"
+  ) {
+    announceModel(ev.type === "retry_fallback_applied" ? "fallback" : "upstream");
     emitModelModes();
+    emitContext();
   }
 });
 
@@ -1702,6 +1790,12 @@ session.subscribe((ev: any) => {
 setInterval(() => {
   if (advisors.size > 0 || (session as any).isAdvisorActive?.()) refreshAdvisors();
 }, 5_000).unref?.();
+
+// ---------------------------------------------------------------------------
+// Background jobs: dev servers and commands the agent left running
+// ---------------------------------------------------------------------------
+
+watchJobs(session, (jobs) => emit({ type: "jobs.update", sessionId: boot.sessionId, jobs }));
 
 // ---------------------------------------------------------------------------
 // Idle hibernation
@@ -1718,6 +1812,7 @@ setInterval(() => {
  * the session file open is worse than a bounded exit.
  */
 async function disposeAndExit(): Promise<void> {
+  leaving = true;
   if (ownedRun) {
     stopped = true;
     promptQueue.length = 0;
@@ -1725,16 +1820,24 @@ async function disposeAndExit(): Promise<void> {
   }
   setTimeout(() => process.exit(0), 3_000).unref?.();
   try {
-    await session.dispose();
+    await endSession();
   } catch {
     /* exiting anyway */
   }
   process.exit(0);
 }
 
+/** Dev servers go first: disposing makes OMP forget them, not end them. */
+async function endSession(): Promise<void> {
+  await stopBackgroundCommands(session);
+  await session.dispose();
+}
+
 function maybeHibernate(): void {
-  if (hibernating || IDLE_HIBERNATE_MS === 0) return;
+  if (leaving || IDLE_HIBERNATE_MS === 0) return;
   if (ownedRun || promptQueue.length || pendingSubagents.size) return;
+  // Exiting would end a dev server, or lose work that is still running.
+  if (runningJobs(session).length) return;
   const parked =
     (runState === "idle" || runState === "completed") &&
     pendingApprovals.size === 0 &&
@@ -1744,7 +1847,6 @@ function maybeHibernate(): void {
   // Never hibernate a session that has nothing on disk to resume from.
   const sessionFile = (session as any).sessionFile ?? (sessionManager as any).getSessionFile?.();
   if (!sessionFile) return;
-  hibernating = true;
   emit({
     type: "session.hibernated",
     sessionId: boot.sessionId,
@@ -1752,7 +1854,7 @@ function maybeHibernate(): void {
   });
   void disposeAndExit();
 }
-setInterval(maybeHibernate, 60_000).unref?.();
+setInterval(maybeHibernate, Math.min(60_000, IDLE_HIBERNATE_MS || 60_000)).unref?.();
 
 // ---------------------------------------------------------------------------
 // Subagent channels (see task/types.ts upstream)
@@ -1907,8 +2009,19 @@ if (advisors.size) await applyAdvisors([...advisors.values()]);
 // Fast mode (provider priority tier): apply the launch preference, then report
 // the actual state — resumed sessions restore their persisted tier, so the UI
 // chip must reflect the session, not assume "off".
-if (boot.fastMode) (session as any).setFastMode?.(true);
-if (boot.slowMode) applySlowMode(true);
+for (const [wanted, turnOn, name] of [
+  [boot.fastMode, () => session.setFastMode(true), "Fast mode"],
+  [boot.slowMode, () => applySlowMode(true), "Slow mode"],
+] as const) {
+  if (!wanted || turnOn()) continue;
+  emit({
+    type: "session.notice",
+    sessionId: boot.sessionId,
+    level: "warning",
+    message: `${name} is not available for ${announcedModel ?? "this session's model"}, so it stays off.`,
+    source: "model",
+  });
+}
 emitModelModes();
 
 // Resume/fork: seed the replay buffer with the persisted conversation so the
@@ -1917,7 +2030,8 @@ emitModelModes();
 if (boot.resumeSessionPath) {
   try {
     const entries = (sessionManager as any).getBranch?.() ?? [];
-    for (const ev of replayEventsFromEntries(boot.sessionId, entries)) history.push(ev);
+    for (const ev of replayEventsFromEntries(boot.sessionId, withTypedSkillPrompts(entries)))
+      history.push(ev);
     restoreTasks(entries);
   } catch (e) {
     err(`resume replay failed: ${String(e)}`);
@@ -1927,6 +2041,19 @@ if (boot.resumeSessionPath) {
   // of leaving the meter blank until the next turn runs.
   const ctx = contextUsageOf(session);
   if (ctx) history.push({ type: "context.update", sessionId: boot.sessionId, context: ctx });
+}
+
+// OMP starts on another model when the session's own cannot be used. That is
+// worth saying even though the chip already shows the model in use.
+const modelNotice = replacedModelNotice(resumedModel, session) ?? created.modelFallbackMessage;
+if (modelNotice) {
+  emit({
+    type: "session.notice",
+    sessionId: boot.sessionId,
+    level: "warning",
+    message: modelNotice,
+    source: "model",
+  });
 }
 
 checkPersisted();
@@ -1957,16 +2084,137 @@ function restoreTasks(entries: SessionEntry[]): void {
   for (const record of finalizer!.records.values()) evidenceTracker.restore(record.task.evidence);
 }
 
+/**
+ * Finalize a request whose run is over and say how it ended. A provider
+ * failure ends it too, unless the answer was already staged (the failure then
+ * only cost the closing remark) or background work can still wake the agent.
+ */
+async function settleRequest(
+  before: ReturnType<typeof session.getLastAssistantMessage>,
+  finalize: () => Promise<void>,
+): Promise<Extract<RunState, "completed" | "interrupted" | "error">> {
+  const over =
+    runFailure(session, before) !== undefined &&
+    !finalizer!.hasCandidate &&
+    pendingSubagents.size === 0 &&
+    !hasPendingWork(session, preexistingJobs);
+  if (!stopped && !over) await finalize();
+  if (stopped || finalizer!.current?.phase === "interrupted") return "interrupted";
+  const failure = runFailure(session, before);
+  if (failure === undefined || finalizer!.current?.answer) return "completed";
+  failRequest(new Error(failure));
+  return "error";
+}
+
+function failRequest(error: unknown): void {
+  // Said already, when a steering message could not be sent and the run it was
+  // meant for now ends as well.
+  if (finalizer!.current?.phase === "error") return;
+  const failure = classifyError(error);
+  finalizer!.fail(failure.message);
+  emit({ type: "session.failed", sessionId: boot.sessionId, error: failure });
+}
+
+/** `/compact` or `/reload` at work. Requests sent meanwhile start after it. */
+let exclusiveCommand: Promise<void> | undefined;
+let commandAbort: AbortController | undefined;
+
+/**
+ * Run one of OMP's own commands for the user. It is not a request: nothing is
+ * asked of the agent, so there is no task and no answer to wait for. What it
+ * has to say comes as a notice.
+ */
+async function runCommand(command: BuiltinCommand): Promise<{ ok: boolean }> {
+  const abort = new AbortController();
+  const host: CommandHost = {
+    session,
+    signal: abort.signal,
+    setModel: async (model, thinkingLevel) => {
+      await switchModel(model, thinkingLevel);
+    },
+    setFastMode: applyFastMode,
+    setSlowMode: applySlowMode,
+    fastMayUseApiKey: () => fastModeState(session).mayUseApiKey,
+  };
+  const before = runState;
+  if (command.exclusive) {
+    commandAbort = abort;
+    // It can take a minute and involve a model. Being busy also offers Stop.
+    setRunState(
+      "thinking",
+      command.name === "compact" ? "Compacting the conversation" : "Reloading",
+    );
+  }
+  let result: CommandResult;
+  try {
+    result = await runBuiltinCommand(command, host);
+  } catch (e) {
+    result = { message: `/${command.name} failed: ${classifyError(e).message}`, failed: true };
+  }
+  if (command.exclusive) {
+    commandAbort = undefined;
+    // Stop has already said how it ended.
+    if (runState === "thinking") setRunState(before);
+  }
+  if (result.message && !abort.signal.aborted) {
+    emit({
+      type: "session.notice",
+      sessionId: boot.sessionId,
+      level: result.failed ? "warning" : "info",
+      message: result.message,
+      source: "command",
+    });
+  }
+  // `/model x:fast` sets the tier after the switch was announced.
+  emitFastMode();
+  emitSlowMode();
+  emitContext();
+  checkPersisted();
+  if (result.prompt) startRequest(result.prompt, []);
+  return { ok: !result.failed && !abort.signal.aborted };
+}
+
+/** `/compact` and `/reload` run alone: throws while something else is going on. */
+function assertMayRun(command: BuiltinCommand): void {
+  if (command.exclusive && (ownedRun || exclusiveCommand || session.isStreaming)) {
+    throw new Error(`Wait for the current work to finish, then use /${command.name}.`);
+  }
+}
+
+function startCommand(command: BuiltinCommand): ReturnType<typeof runCommand> {
+  const run = runCommand(command).catch((error) => {
+    settleCrash("slash command", error);
+    return { ok: false };
+  });
+  if (command.exclusive) {
+    exclusiveCommand = run.then(() => {
+      exclusiveCommand = undefined;
+    });
+  }
+  return run;
+}
+
+/** Queue a user request and start on it unless one is running. */
+function startRequest(text: string, images: (typeof promptQueue)[number]["images"]): boolean {
+  const busy = ownedRun || session.isStreaming;
+  const requestId = finalizer!.create(text);
+  promptQueue.push({ requestId, text, images });
+  if (!busy) stopped = false;
+  void runQueuedPrompts().catch((error) => settleCrash("request queue", error));
+  return !busy;
+}
+
 /** The queue belongs to user requests, not OMP's same-request follow-up queue. */
 async function runQueuedPrompts(): Promise<void> {
   if (ownedRun || stopped) return;
   ownedRun = true;
   try {
+    await exclusiveCommand;
     while (promptQueue.length && !stopped) {
       const prompt = promptQueue.shift()!;
       finalizer!.activate(prompt.requestId);
       preexistingJobs.clear();
-      for (const job of session.getAsyncJobSnapshot()?.running ?? []) preexistingJobs.add(job.id);
+      for (const job of runningJobs(session)) preexistingJobs.add(job.id);
       beginTurn();
       setRunState("queued");
       const startedAt = Date.now();
@@ -1985,18 +2233,24 @@ async function runQueuedPrompts(): Promise<void> {
           { triggerTurn: false },
         );
         if (stopped) break;
-        await session.prompt(prompt.text, {
-          images: prompt.images.length ? prompt.images : undefined,
-        });
+        const before = session.getLastAssistantMessage();
+        const runs = agentRuns;
+        const forwarded = await (promptSkill(session, prompt.text, prompt.images) ??
+          session.prompt(prompt.text, {
+            images: prompt.images.length ? prompt.images : undefined,
+            // Otherwise a prompt OMP refuses to send, e.g. over a spending cap,
+            // counts as sent.
+            throwOnDrop: true,
+          }));
+        // A command may have asked the agent something without waiting for it.
+        while (extensionSends.size) await Promise.allSettled(extensionSends);
         await session.waitForIdle();
-        if (!stopped) await finalizer!.finalize();
-        if (stopped || finalizer!.current?.phase === "interrupted") outcome = "interrupted";
+        if (!stopped && !forwarded && agentRuns === runs) finalizer!.completeWithoutAnswer();
+        else outcome = await settleRequest(before, () => finalizer!.finalize());
       } catch (error) {
         outcome = stopped || /abort/i.test(String(error)) ? "interrupted" : "error";
-        if (outcome === "error") {
-          finalizer!.fail(String((error as Error)?.message ?? error));
-          emit({ type: "session.failed", sessionId: boot.sessionId, error: classifyError(error) });
-        } else finalizer!.stop();
+        if (outcome === "error") failRequest(error);
+        else finalizer!.stop();
       } finally {
         flush();
         if (stopped) outcome = "interrupted";
@@ -2018,6 +2272,11 @@ async function runQueuedPrompts(): Promise<void> {
 
 async function handle(req: any): Promise<unknown> {
   const s: any = session;
+  // A request that crossed `session.hibernated` on its way here would be
+  // accepted by a process that is about to exit, and lost with it.
+  if (leaving && !req.type.startsWith("worker.")) {
+    throw new Error("This session has just been put to sleep. Send it again to wake it.");
+  }
   // Any host request is activity — the hibernation clock restarts.
   lastActivityMs = Date.now();
   switch (req.type) {
@@ -2025,12 +2284,20 @@ async function handle(req: any): Promise<unknown> {
       const busy = ownedRun || Boolean(s.isStreaming);
       if (busy && req.payload.whenBusy === "reject") throw new Error("Session is busy");
 
+      const atts = Array.isArray(req.payload.attachments) ? req.payload.attachments : [];
+      const command = atts.length ? undefined : parseBuiltinCommand(String(req.payload.text));
+      if (command) {
+        assertMayRun(command);
+        emitTyped(String(req.payload.text));
+        void startCommand(command);
+        return { accepted: true, mode: "started" };
+      }
+
       // Attachments: images become real ImageContent the model can see
       // (loadImageInput handles resize/size caps/format quirks); other files
       // are referenced by path so the agent reads them with its own tools.
       let promptText = String(req.payload.text);
       const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
-      const atts = Array.isArray(req.payload.attachments) ? req.payload.attachments : [];
       for (const a of atts) {
         if (a?.kind === "image" && a.path) {
           try {
@@ -2064,27 +2331,17 @@ async function handle(req: any): Promise<unknown> {
           );
         finalizer!.steer(promptText);
         session.setAdvisorEnabled(false);
-        void s
-          .prompt(promptText, {
+        const steered =
+          promptSkill(session, promptText, images) ??
+          session.prompt(promptText, {
             streamingBehavior: "steer",
             images: images.length ? images : undefined,
-          })
-          .catch((error: unknown) => {
-            finalizer!.fail(String(error));
-            emit({
-              type: "session.failed",
-              sessionId: boot.sessionId,
-              error: classifyError(error),
-            });
           });
+        void steered.catch(failRequest);
         return { accepted: true, mode: "steered" };
       }
       if (stopped && nowBusy) throw new Error("The stopped run is still settling.");
-      const requestId = finalizer!.create(promptText);
-      promptQueue.push({ requestId, text: promptText, images });
-      if (!nowBusy) stopped = false;
-      void runQueuedPrompts().catch((error) => settleCrash("request queue", error));
-      return { accepted: true, mode: nowBusy ? "queued" : "started" };
+      return { accepted: true, mode: startRequest(promptText, images) ? "started" : "queued" };
     }
 
     case "session.abort": {
@@ -2093,10 +2350,10 @@ async function handle(req: any): Promise<unknown> {
       promptQueue.length = 0;
       finalizer!.stop();
       cancelReview?.();
+      commandAbort?.abort(OMP.USER_INTERRUPT_LABEL);
       session.clearQueue({ forInterrupt: true });
       session.setAdvisorEnabled(false);
-      const ownerId = session.getAgentId();
-      if (ownerId) session.asyncJobManager?.cancelAll({ ownerId }, OMP.USER_INTERRUPT_LABEL);
+      cancelRequiredJobs(session);
       session.prepareForHeadlessAdvisorDrain();
       setRunState("stopping");
       // Cancel any prompts blocked on user input, or the abort would hang
@@ -2115,31 +2372,25 @@ async function handle(req: any): Promise<unknown> {
     }
 
     case "session.task.retryReview": {
-      if (ownedRun || session.isStreaming)
+      if (ownedRun || exclusiveCommand || session.isStreaming)
         throw new Error("Wait for the current run to settle before retrying review.");
       ownedRun = true;
       stopped = false;
       const requestId = String(req.payload.requestId);
       try {
+        const before = session.getLastAssistantMessage();
         const retry = finalizer!.retry(requestId);
-        void retry
+        void settleRequest(before, () => retry)
           .catch((error) => {
-            finalizer!.fail(String(error));
-            emit({
-              type: "session.failed",
-              sessionId: boot.sessionId,
-              error: classifyError(error),
-            });
+            failRequest(error);
+            return "error" as const;
           })
-          .finally(() => {
+          .then((settled) => {
+            const outcome = stopped ? "interrupted" : settled;
             ownedRun = false;
             currentTurnId = undefined;
-            setRunState(stopped ? "interrupted" : "completed");
-            emit({
-              type: "session.finished",
-              sessionId: boot.sessionId,
-              runState: stopped ? "interrupted" : "completed",
-            });
+            setRunState(outcome);
+            emit({ type: "session.finished", sessionId: boot.sessionId, runState: outcome });
             if (!stopped)
               void runQueuedPrompts().catch((error) => settleCrash("request queue", error));
           });
@@ -2153,12 +2404,29 @@ async function handle(req: any): Promise<unknown> {
     case "session.evidence.refresh":
       return { evidence: await finalizer!.refreshEvidence(String(req.payload.requestId)) };
 
-    case "session.compact":
+    case "session.job.cancel":
+      return { ok: cancelJob(session, String(req.payload.jobId)) };
+
+    case "session.compact": {
       requireCap("compact", "compaction");
-      await s.compact();
-      emit({ type: "session.compacted", sessionId: boot.sessionId, at: new Date().toISOString() });
-      emitContext();
-      return { ok: true };
+      // The menu's way to type /compact. OMP would abort a running turn, and
+      // the command it waits for, even when there is nothing to compact.
+      const command = parseBuiltinCommand("/compact");
+      if (!command) throw new Error("This version of OMP has no /compact.");
+      try {
+        assertMayRun(command);
+      } catch (e) {
+        emit({
+          type: "session.notice",
+          sessionId: boot.sessionId,
+          level: "warning",
+          message: String((e as Error)?.message ?? e),
+          source: "command",
+        });
+        return { ok: false };
+      }
+      return startCommand(command);
+    }
 
     case "session.rewindPoints": {
       const points = (s.getUserMessagesForBranching?.() ?? []) as Array<{
@@ -2172,58 +2440,54 @@ async function handle(req: any): Promise<unknown> {
 
     case "session.rewind": {
       requireCap("navigateTree", "rewinding the conversation");
-      if (ownedRun || s.isStreaming) throw new Error("Stop the run before rewinding.");
+      if (ownedRun || exclusiveCommand || s.isStreaming)
+        throw new Error("Stop the run before rewinding.");
       // navigateTree stays in the SAME session file and hands the target
       // message's text back for editing. Conversation-only: files on disk
       // keep whatever state the agent left them in.
-      const res = await s.navigateTree(String(req.payload.entryId), { summarize: false });
-      if (res?.cancelled) return { cancelled: true };
+      const res = await session.navigateTree(String(req.payload.entryId), { summarize: false });
+      if (res.cancelled) return { cancelled: true };
       // The replay buffer describes a conversation that no longer exists —
       // rebuild it from the now-current branch so the host can rehydrate.
       history.length = 0;
       historyBase = 0;
       try {
         const entries = (sessionManager as any).getBranch?.() ?? [];
-        for (const ev of replayEventsFromEntries(boot.sessionId, entries)) history.push(ev);
+        for (const ev of replayEventsFromEntries(boot.sessionId, withTypedSkillPrompts(entries)))
+          history.push(ev);
         restoreTasks(entries);
       } catch (e) {
         err(`post-rewind replay failed: ${String(e)}`);
       }
       const ctx = contextUsageOf(session);
       if (ctx) history.push({ type: "context.update", sessionId: boot.sessionId, context: ctx });
+      // What is running was not rewound.
+      const jobs = backgroundJobs(session);
+      if (jobs.length) history.push({ type: "jobs.update", sessionId: boot.sessionId, jobs });
+      let attachments: ReturnType<typeof saveImages> = [];
+      try {
+        attachments = saveImages(res.editorImages ?? []);
+      } catch (e) {
+        err(`rewound images could not be saved: ${String(e)}`);
+      }
       return {
         cancelled: false,
-        editorText: String(res?.editorText ?? res?.selectedText ?? "") || undefined,
+        editorText: res.editorText || undefined,
+        attachments: attachments.length ? attachments : undefined,
       };
     }
 
     case "session.setFastMode": {
-      // setFastMode returns false when the model has no service-tier family.
-      const ok = Boolean(s.setFastMode?.(Boolean(req.payload.enabled)));
-      emitFastMode();
-      return {
-        ok,
-        enabled: Boolean(s.isFastModeEnabled?.()),
-        active: Boolean(s.isFastModeActive?.()),
-      };
+      // False when the model has no fast tier to turn on.
+      const ok = applyFastMode(Boolean(req.payload.enabled));
+      return { ok, enabled: session.isFastModeEnabled(), active: session.isFastModeActive() };
     }
 
     case "session.setModel": {
       requireCap("setModel", "changing the model on a live session");
       const m = resolveModel(String(req.payload.model));
       if (!m) return { ok: false, model: String(req.payload.model) };
-      await s.setModel(m);
-      if (req.payload.thinkingLevel) await s.setThinkingLevel?.(req.payload.thinkingLevel);
-      emit({
-        type: "session.model",
-        sessionId: boot.sessionId,
-        model: String(req.payload.model),
-        thinkingLevel: req.payload.thinkingLevel,
-        automatic: false,
-      });
-      emitModelModes();
-      emitContext();
-      return { ok: true, model: String(req.payload.model) };
+      return { ok: true, model: await switchModel(m, req.payload.thinkingLevel || undefined) };
     }
 
     case "session.setSlowMode": {
@@ -2287,7 +2551,7 @@ async function handle(req: any): Promise<unknown> {
       approvalMode = mode;
       // OMP decides which tools consult the bridge when it binds them, and
       // that depends on the mode; re-installing the bridge rebinds them.
-      (session as any).setClientBridge?.(clientBridge);
+      installClientBridge(session, clientBridge);
       // A mode change is a real security state change — it goes in the
       // transcript, loudest for the mode that stops asking.
       emit({
@@ -2296,7 +2560,7 @@ async function handle(req: any): Promise<unknown> {
         level: mode === "yolo" ? "warning" : "info",
         message:
           mode === "yolo"
-            ? "Approval mode set to Full access — tools run without prompts inside the project; anything outside it still asks."
+            ? "Approval mode set to Full access — tools run without prompts, also on files outside the project. Your own OMP approval rules still ask."
             : mode === "write"
               ? "Approval mode set to Auto-accept edits — content edits run without prompts; commands, deletes and renames still ask."
               : "Approval mode set to Manual — every gated tool asks first.",
@@ -2334,58 +2598,14 @@ async function handle(req: any): Promise<unknown> {
       return { ok: true };
     }
 
-    case "slash.list": {
-      try {
-        const mod: any = await import(
-          "@oh-my-pi/pi-coding-agent/slash-commands/available-commands"
-        );
-        const cmds = await mod.buildAvailableSlashCommands(session as never);
-        return {
-          commands: (cmds ?? []).map((c: any) => ({
-            name: String(c.name),
-            description: c.description ? String(c.description) : undefined,
-            source: String(c.source ?? "builtin"),
-          })),
-        };
-      } catch (e) {
-        err(`slash discovery failed: ${String(e)}`);
-        return { commands: [] };
-      }
-    }
+    case "slash.list":
+      return { commands: await listSlashCommands(session) };
 
-    case "mcp.status": {
-      if (!mcpManager) return { servers: [] };
-      const names: string[] = mcpManager.getAllServerNames?.() ?? [];
-      return {
-        servers: names.map((name) => {
-          let toolCount: number | undefined;
-          try {
-            const conn = mcpManager.getConnection?.(name);
-            toolCount = conn?.tools?.length ?? conn?.getTools?.()?.length;
-          } catch {
-            /* status only */
-          }
-          return {
-            name,
-            status: mcpManager.getConnectionStatus?.(name) ?? "disconnected",
-            source: mcpManager.getSource?.(name),
-            toolCount,
-          };
-        }),
-      };
-    }
+    case "mcp.status":
+      return { servers: mcpManager ? mcpServers(mcpManager) : [] };
 
-    case "mcp.reconnect": {
-      if (!mcpManager?.reconnectServer) return { ok: false };
-      try {
-        await mcpManager.reconnectServer(String(req.payload.server));
-        return { ok: true, status: mcpManager.getConnectionStatus?.(String(req.payload.server)) };
-      } catch (e) {
-        throw Object.assign(new Error(`Reconnect failed: ${String((e as Error)?.message ?? e)}`), {
-          kind: "mcp",
-        });
-      }
-    }
+    case "mcp.reconnect":
+      return restartMcpServer(mcpManager, String(req.payload.server));
 
     case "usage.session":
       return { breakdown: usage.breakdown(boot.sessionId) };
@@ -2400,9 +2620,10 @@ async function handle(req: any): Promise<unknown> {
       };
 
     case "worker.shutdown":
+      leaving = true;
       queueMicrotask(async () => {
         try {
-          await session.dispose();
+          await endSession();
         } finally {
           process.exit(0);
         }

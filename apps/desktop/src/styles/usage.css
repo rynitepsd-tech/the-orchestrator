@@ -1,0 +1,606 @@
+/* Usage: plan limits, then totals, trend and breakdowns for one set of filters. */
+
+.usage-page {
+  container: usage / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* What the keyboard reaches must not stop underneath the pinned controls. */
+  scroll-padding-top: 72px;
+}
+.usage-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(100%, 1080px);
+  margin: 0 auto;
+  padding: 14px 36px 56px;
+}
+
+.usage-page :is(h2, .quota-heading) {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.usage-limits .quota-providers {
+  margin-top: 14px;
+}
+.usage-limits .quota-heading + .hint {
+  margin: 8px 0 2px;
+}
+.usage-page fieldset.segmented {
+  margin: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 29px;
+}
+
+/* One hue per role, the same three everywhere; grey is context, not a series.
+   Teal is softened a little: as a large fill it outweighs the blue. */
+.usage-swatch,
+.usage-fill {
+  background: color-mix(in srgb, var(--text-faint) 62%, var(--bg));
+}
+.usage-swatch.primary,
+.usage-fill.primary {
+  background: var(--accent);
+}
+.usage-swatch.advisor,
+.usage-fill.advisor {
+  background: color-mix(in srgb, var(--teal) 88%, var(--bg));
+}
+.usage-swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.menu-icon > .usage-swatch {
+  display: block;
+  margin: 3px 2px 0;
+}
+
+/* --- controls -------------------------------------------------------------- */
+
+.usage-controls {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin-top: 26px;
+  padding: 10px 0;
+  border-block: 1px solid var(--border);
+  background: var(--bg);
+}
+.usage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.usage-toolbar .segmented {
+  flex: none;
+  flex-wrap: nowrap;
+  margin-right: 6px;
+}
+/* Roles are three short words. Project names are the long ones, so they give
+   way first. */
+.usage-filter {
+  flex: none;
+}
+.usage-filter.provider {
+  flex-shrink: 1;
+}
+.usage-filter.project {
+  flex-shrink: 1.6;
+}
+/* Its label, not its hover fill, lines up with the page edge. */
+.usage-rescan {
+  margin-right: -9px;
+}
+/* Disabled because it is working, so it should not look switched off. */
+.usage-rescan:disabled {
+  opacity: 1;
+}
+.usage-filter.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.usage-filter.on:is(:hover, .open) {
+  background: var(--bg-active);
+}
+.usage-page .banner {
+  margin-top: 10px;
+}
+.usage-error-title {
+  font-weight: 600;
+}
+
+/* --- totals ----------------------------------------------------------------- */
+
+/* Most queries answer at once; only a wait worth noticing dims the page. */
+.usage-report {
+  transition: opacity 0.16s;
+}
+.usage-report.outdated {
+  opacity: 0.5;
+  transition-delay: 0.15s;
+}
+/* The figures sit on one line because every block ends the same way: the line
+   heights below put 38px and 19px text on the same baseline. */
+.usage-totals {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1.5fr) repeat(5, minmax(0, 1fr));
+  align-items: end;
+  gap: 18px 20px;
+  margin: 22px 0 0;
+}
+.usage-totals.no-saving {
+  grid-template-columns: minmax(max-content, 1.5fr) repeat(4, minmax(0, 1fr));
+}
+.usage-stat {
+  min-width: 0;
+  white-space: nowrap;
+}
+.usage-stat dt {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.usage-stat dd {
+  margin: 0;
+}
+.usage-stat-value {
+  font-size: 19px;
+  font-weight: 550;
+  line-height: 34px;
+  letter-spacing: -0.015em;
+}
+.usage-stat-cost .usage-stat-value {
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 48px;
+  letter-spacing: -0.03em;
+}
+/* Words, not a figure, so not at a figure's size. */
+.usage-stat-cost.none .usage-stat-value {
+  color: var(--text-muted);
+  font-size: 19px;
+  font-weight: 550;
+  line-height: 34px;
+  letter-spacing: -0.015em;
+}
+.usage-stat-hint {
+  overflow: hidden;
+  min-height: 18px;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+.usage-partial {
+  color: var(--warn);
+}
+
+/* --- trend ------------------------------------------------------------------- */
+
+.usage-trend {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 264px;
+  gap: 40px;
+  margin-top: 36px;
+}
+.usage-period {
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+/* The plot takes up the slack when a long list of advisors stands beside it. */
+.usage-trend-chart,
+.usage-chart {
+  display: flex;
+  flex-direction: column;
+}
+.usage-chart {
+  --gutter: 46px;
+  flex: 1;
+  margin-top: 18px;
+}
+.usage-plot {
+  position: relative;
+  flex: 1 0 208px;
+  max-height: 340px;
+  border-radius: var(--radius-sm);
+}
+/* Keyboard focus rings the column being read; the plot itself only when none is. */
+.usage-plot:focus-visible:has(.usage-slot.on) {
+  outline: none;
+}
+.usage-gridline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+}
+.usage-gridline::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--gutter);
+  right: 0;
+  border-top: 1px solid var(--border);
+}
+.usage-gridline span {
+  position: absolute;
+  top: -8px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-columns {
+  position: absolute;
+  inset: 0 0 0 var(--gutter);
+  z-index: 1;
+  display: flex;
+}
+.usage-slot {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+  border-radius: 4px 4px 0 0;
+}
+.usage-slot.on {
+  background: var(--bg-hover);
+}
+.usage-plot:focus-visible .usage-slot.on {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.usage-column {
+  display: flex;
+  flex-direction: column-reverse;
+  /* A hairline of canvas between roles, giving way before the shortest
+     columns are all gap. */
+  gap: min(2px, 6%);
+  width: min(22px, 68%);
+  transition: height 0.16s var(--ease);
+}
+.usage-fill {
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 1px;
+}
+.usage-column .usage-fill:last-child {
+  border-radius: 3px 3px 1px 1px;
+}
+.usage-axis {
+  display: flex;
+  height: 16px;
+  margin-top: 8px;
+  padding-left: var(--gutter);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-axis > span {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+.usage-axis.tight > span:last-child {
+  justify-content: flex-end;
+}
+.usage-axis > span > span {
+  flex: none;
+}
+.usage-plot-none {
+  display: grid;
+  place-items: center;
+  height: 160px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.usage-tip {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  min-width: 188px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  /* Not glass: what is behind it is a row of saturated columns. */
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-float);
+  font-size: 12.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.usage-tip-title {
+  margin-bottom: 5px;
+  color: var(--text-muted);
+}
+.usage-tip-none {
+  color: var(--text-faint);
+}
+.usage-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 20px;
+  color: var(--text-muted);
+}
+.usage-tip-row strong {
+  margin-left: auto;
+  padding-left: 18px;
+  color: var(--text);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.usage-tip-row.total {
+  padding-left: 16px;
+}
+.usage-tip-providers {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.usage-split {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 18px 0 16px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.usage-roles ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-roles > ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.usage-role {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.usage-role-name {
+  flex: 1;
+  min-width: 0;
+}
+.usage-role-value {
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.usage-role-sub {
+  padding-left: 17px;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.usage-roles .usage-advisors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: 14px;
+  margin-top: 4px;
+  padding-left: 17px;
+}
+.usage-advisors li {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+}
+.usage-advisors li > span:not(:first-child) {
+  text-align: right;
+}
+.usage-advisor-other {
+  color: var(--text-faint);
+}
+
+/* --- breakdown ----------------------------------------------------------------- */
+
+.usage-breakdown {
+  margin-top: 40px;
+}
+.usage-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+/* Wide enough to compare by eye, and to carry the eye from name to figure. */
+.usage-col-share {
+  width: 36%;
+}
+.usage-col-tokens {
+  width: 104px;
+}
+.usage-col-cost {
+  width: 128px;
+}
+.usage-table th {
+  height: 32px;
+  padding: 0;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.usage-table td {
+  height: 38px;
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.usage-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.usage-table :is(th, td):not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.usage-table td:nth-child(3) {
+  color: var(--text-muted);
+}
+.usage-name {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding-right: 20px;
+}
+.usage-name-text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+.usage-name-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Short of room, the detail gives way first, but stays long enough to know by. */
+.usage-name-detail {
+  flex-shrink: 1000;
+  min-width: 76px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.usage-share {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+/* Drawn against the largest row, so no track: a full one would read as 100%. */
+.usage-share-bar {
+  flex: 1;
+}
+.usage-share-bar > span {
+  display: block;
+  min-width: 2px;
+  height: 6px;
+  border-radius: 1px 3px 3px 1px;
+  background: color-mix(in srgb, var(--text-faint) 62%, var(--bg));
+}
+.usage-share-value {
+  width: 44px;
+}
+.usage-unpriced {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.usage-note {
+  margin-top: 10px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+
+.usage-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 72px 20px;
+  color: var(--text-muted);
+  font-size: 13px;
+  animation: fade-in 0.2s 0.25s backwards;
+}
+.usage-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 72px 20px;
+  color: var(--text-faint);
+  font-size: 13px;
+  text-align: center;
+  text-wrap: balance;
+}
+.usage-empty h3 {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.usage-empty .btn {
+  margin-top: 10px;
+}
+
+/* --- narrow ----------------------------------------------------------------------- */
+
+@container usage (max-width: 1000px) {
+  .usage-totals,
+  .usage-totals.no-saving {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .usage-stat-cost,
+  .usage-stat-saved {
+    grid-column: span 2;
+  }
+  .no-saving .usage-stat-cost {
+    grid-column: 1 / -1;
+  }
+}
+@container usage (max-width: 860px) {
+  .usage-inner {
+    padding-inline: 24px;
+  }
+  .usage-trend {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  /* The advisors and their names take one half, the other roles share the other. */
+  .usage-roles > ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto 1fr;
+    gap: 14px 36px;
+  }
+  .usage-roles > ul:has(> .advisor) > .advisor {
+    grid-area: 1 / 2 / span 2;
+  }
+}
+@container usage (max-width: 740px) {
+  .usage-toolbar .select-icon,
+  .usage-rescan-label {
+    display: none;
+  }
+  .usage-toolbar .select {
+    padding: 0 7px;
+  }
+  .usage-toolbar .segmented {
+    margin-right: 2px;
+  }
+}
+@container usage (max-width: 700px) {
+  .usage-col-share {
+    width: 128px;
+  }
+  .usage-col-tokens {
+    width: 76px;
+  }
+  .usage-col-cost {
+    width: 100px;
+  }
+  /* The tile and the tooltip still say which project; the title needs the room. */
+  .by-session .usage-name-detail {
+    display: none;
+  }
+}

@@ -1,23 +1,33 @@
 /**
  * Home — the no-session-selected opening screen.
  *
- * One big question ("What should we build in <project>?") over a launch
- * composer: type, hit Enter, and a session is created with your default
- * preset and last-worked folder already selected. Both are changeable inline;
- * the preset choice persists as the new default. "New Session" still opens
- * the full sheet for advisor surgery.
+ * One question over a launch composer: type, hit Enter, and a session starts
+ * with your default preset in your last-worked folder. Both are changeable
+ * inline, and the preset choice sticks. "More options" opens the full sheet
+ * for advisor surgery.
  */
 
 import type { ApprovalMode, SessionLaunchConfig } from "@orchestrator/protocol";
-import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { ClipboardEvent, DragEvent, JSX } from "react";
-import { useMemo, useRef, useState } from "react";
-import { type Attachment, pickFileAttachments, storeBlob } from "../lib/attachments";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type { JSX } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Attachment } from "../lib/attachments";
+import { composing } from "../lib/keys";
+import { effortName, modelLabel, modelMissing } from "../lib/models";
 import { projectDisplayName, projectParent, type SessionPreset } from "../lib/prefs";
-import { defaultProjectPath, modelBasename, useStore } from "../store";
-import { FolderIcon } from "./icons";
+import { useAttachments } from "../lib/useAttachments";
+import { useAutosize } from "../lib/useAutosize";
+import { defaultProjectPath, useStore } from "../store";
+import { AttachmentChips } from "./AttachmentChips";
+import { ApprovalSelect, AttachButton, PresetSelect, SendButton } from "./ComposerParts";
+import { AlertIcon, FolderPlusIcon, SlidersIcon, UsersIcon } from "./icons";
 import { PresetForm } from "./PresetForm";
+import { Modal } from "./ui/Modal";
+import { OrbitMark, ProjectTile, ProviderIcon } from "./ui/marks";
+import { Select } from "./ui/Select";
 import { useWorkspaceChoice, WorkspaceChoice } from "./WorkspaceChoice";
+
+const BROWSE = "__browse";
 
 export function Home({
   busy,
@@ -31,7 +41,7 @@ export function Home({
     firstMessage: string,
     presetName?: string,
     attachments?: Attachment[],
-  ) => void;
+  ) => Promise<boolean>;
 }): JSX.Element {
   const prefs = useStore((s) => s.prefs);
   const updatePrefs = useStore((s) => s.updatePrefs);
@@ -39,6 +49,7 @@ export function Home({
   const setLastProjectPath = useStore((s) => s.setLastProjectPath);
   const addPreset = useStore((s) => s.addPreset);
   const models = useStore((s) => s.models);
+  const requested = useStore((s) => s.lastProjectPath);
   const [presetDraft, setPresetDraft] = useState(false);
 
   // Last-worked folder first: recents are unshifted on every project open.
@@ -51,69 +62,54 @@ export function Home({
     () => defaultProjectPath(useStore.getState()) || projects[0] || "",
   );
   const workspace = useWorkspaceChoice(projectPath, disabled);
-  const [projectMenu, setProjectMenu] = useState(false);
-  const [text, setText] = useState("");
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>("always-ask");
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [dragOver, setDragOver] = useState(false);
+  // "New session in this project" while Home is already open.
+  useEffect(() => {
+    if (requested) setProjectPath(requested);
+  }, [requested]);
+  // A task half written here survives a look at another page or session.
+  const [kept] = useState(() => useStore.getState().homeDraft);
+  const [text, setText] = useState(kept?.text ?? "");
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(
+    kept?.approvalMode ?? "always-ask",
+  );
+  const files = useAttachments(kept?.attachments);
+  const { attachments, setAttachments } = files;
+  const draft = useRef({ text, attachments, approvalMode });
+  draft.current = { text, attachments, approvalMode };
+  const launching = useRef(false);
+  const launched = useRef(false);
+  useEffect(() => {
+    launched.current = false;
+    return () => {
+      const { text, attachments } = draft.current;
+      const keep = !launched.current && (text.trim() || attachments.length > 0);
+      useStore.getState().setHomeDraft(keep ? draft.current : undefined);
+    };
+  }, []);
   const taRef = useRef<HTMLTextAreaElement>(null);
-
-  const pickFiles = async () => {
-    const picked = await pickFileAttachments();
-    if (picked.length) setAttachments((prev) => [...prev, ...picked]);
-  };
-
-  const addBlobs = async (files: File[]) => {
-    for (const f of files) {
-      try {
-        const att = await storeBlob(f);
-        setAttachments((prev) => [...prev, att]);
-      } catch (e) {
-        useStore.getState().setEngineError(e as never);
-      }
-    }
-  };
-
-  const onPaste = (e: ClipboardEvent) => {
-    const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.size > 0);
-    if (files.length) {
-      e.preventDefault();
-      void addBlobs(files);
-    }
-  };
-
-  const onDrop = (e: DragEvent) => {
-    setDragOver(false);
-    const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.size > 0);
-    if (files.length) {
-      e.preventDefault();
-      void addBlobs(files);
-    }
-  };
-
-  const pickApproval = async (mode: ApprovalMode) => {
-    if (mode === "yolo") {
-      const yes = await ask(
-        "Full access lets the agent run commands and edit files without asking first. Launch sessions this way?",
-        { title: "Full access", kind: "warning" },
-      );
-      if (!yes) return;
-    }
-    setApprovalMode(mode);
-  };
+  useAutosize(taRef, text, 320);
 
   const preset: SessionPreset | undefined =
     prefs.presets.find((p) => p.name === prefs.defaultPreset) ?? prefs.presets[0];
 
   const folder = projectPath ? projectDisplayName(projectPath, prefs.projectAliases) : undefined;
+  // OMP retires models; a preset can outlive the one it names. Starting it would
+  // fail in the worker, so say so here, where another preset is one click away.
+  const missingModel = modelMissing(models, preset?.model);
   // Attachments alone are a valid first message (a screenshot IS the prompt).
   const canLaunch = Boolean(
-    (text.trim() || attachments.length) && projectPath && workspace.ready && !busy && !disabled,
+    (text.trim() || attachments.length) &&
+      projectPath &&
+      workspace.ready &&
+      !missingModel &&
+      !busy &&
+      !disabled,
   );
 
-  const launch = () => {
-    if (!canLaunch) return;
-    onLaunch(
+  const launch = async () => {
+    if (!canLaunch || launching.current) return;
+    launching.current = true;
+    const started = await onLaunch(
       {
         projectPath,
         workspaceMode: workspace.mode,
@@ -129,252 +125,229 @@ export function Home({
       preset?.name,
       attachments,
     );
+    launching.current = false;
+    // Only now: when the session could not start, this is the one copy.
+    if (!started) return;
+    // A successful launch has left this page, before or after this line.
+    launched.current = true;
+    useStore.getState().setHomeDraft(undefined);
     setText("");
     setAttachments([]);
   };
 
-  const pickFolder = () => {
+  const pickProject = (value: string) => {
+    // The store hears of it too. Otherwise "New session in …" for the folder it
+    // still remembers would look like no change, and the task would run here.
+    const choose = (path: string) => {
+      setProjectPath(path);
+      setLastProjectPath(path);
+    };
+    if (value !== BROWSE) return choose(value);
     void openDialog({ directory: true, multiple: false }).then((p) => {
-      if (typeof p === "string") {
-        setProjectPath(p);
-        setProjectMenu(false);
-      }
+      if (typeof p === "string") choose(p);
     });
   };
+  // A folder picked through Browse is not in the recents until it is used.
+  const choices =
+    projectPath && !projects.includes(projectPath) ? [projectPath, ...projects] : projects;
+  const advisors = preset?.advisors.filter((a) => a.enabled) ?? [];
 
   return (
-    <div className="home" onClick={() => setProjectMenu(false)}>
-      <h1 className="home-title">
-        What should we build{folder ? " in " : "?"}
-        {folder && (
-          <>
-            <span className="home-project">{folder}</span>?
-          </>
-        )}
-      </h1>
-      <WorkspaceChoice workspace={workspace} disabled={busy || disabled} />
+    <div className="home">
+      <div className="home-inner">
+        <OrbitMark size={44} className="home-mark" />
+        <h1 className="home-title">
+          {folder ? (
+            <>
+              What should we build in <span className="home-project">{folder}</span>?
+            </>
+          ) : (
+            "What should we build?"
+          )}
+        </h1>
 
-      <div
-        className={`home-composer${dragOver ? " drag-over" : ""}`}
-        onDragOver={(e) => {
-          if (e.dataTransfer?.types.includes("Files")) {
-            e.preventDefault();
-            setDragOver(true);
-          }
-        }}
-        onDragLeave={(e) => {
-          if (e.currentTarget === e.target) setDragOver(false);
-        }}
-        onDrop={onDrop}
-      >
-        <textarea
-          ref={taRef}
-          className="home-input"
-          placeholder="Describe a task to start a session — paste or drop files…"
-          value={text}
-          rows={Math.min(8, Math.max(2, text.split("\n").length))}
-          autoFocus
-          disabled={disabled}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={onPaste}
-          onKeyDown={(e) => {
-            // Mid-IME Enter confirms the composition; launching a session (and
-            // a worker process) on a half-composed word would be brutal.
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              launch();
-            }
-          }}
-        />
-        {attachments.length > 0 && (
-          <div className="attachment-row">
-            {attachments.map((a, i) => (
-              <span key={`${a.path}-${i}`} className="chip attachment-chip" title={a.path}>
-                {a.kind === "image" ? "🖼" : "📄"} {a.name}
-                <button
-                  className="attachment-remove"
-                  aria-label={`Remove ${a.name}`}
-                  onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-        <div className="home-controls">
-          <button
-            className="ctl-chip attach-chip"
-            title="Attach images or files (or paste/drop them)"
-            onClick={() => void pickFiles()}
+        <div className={`composer-card${files.dragOver ? " drag-over" : ""}`} {...files.dropZone}>
+          {attachments.length > 0 && (
+            <AttachmentChips attachments={attachments} onRemove={files.remove} />
+          )}
+          <textarea
+            ref={taRef}
+            className="composer-input home-input"
+            aria-label="Task"
+            placeholder="Describe a task to start a session"
+            value={text}
+            rows={2}
+            autoFocus
             disabled={disabled}
-          >
-            +
-          </button>
-          {/* Preset: the launch contract, changeable and sticky. */}
-          <select
-            className="input home-select"
-            value={preset?.name ?? ""}
-            title={
-              preset
-                ? `${modelBasename(preset.model)}${preset.thinkingLevel ? ` · ${preset.thinkingLevel}` : ""}${preset.fastMode ? " · fast" : ""}${preset.slowMode ? " · slow" : ""}${preset.extendedContext ? " · ext ctx" : ""}${(() => {
-                    const on = preset.advisors.filter((a) => a.enabled);
-                    return on.length
-                      ? ` · advisors: ${on.map((a) => a.name).join(", ")}`
-                      : " · no advisors";
-                  })()}`
-                : "Create a preset to choose a model and advisors"
-            }
-            onChange={(e) => {
-              if (e.target.value === "__new") {
-                setPresetDraft(true);
-                return;
-              }
-              updatePrefs({ defaultPreset: e.target.value || undefined });
-            }}
-          >
-            {prefs.presets.length === 0 && (
-              <option value="" disabled>
-                No presets yet
-              </option>
-            )}
-            {prefs.presets.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name} · {modelBasename(p.model)}
-              </option>
-            ))}
-            <option value="__new">＋ New preset…</option>
-          </select>
-
-          {/* Permission mode the session launches with (server-enforced). */}
-          <select
-            className="input home-select"
-            value={approvalMode}
-            title={
-              approvalMode === "yolo"
-                ? "Full access — tools run without prompts."
-                : approvalMode === "write"
-                  ? "Auto-accept edits — file edits run without prompts; commands still ask."
-                  : "Manual — every gated tool asks before running."
-            }
-            onChange={(e) => void pickApproval(e.target.value as ApprovalMode)}
-          >
-            <option value="always-ask">Manual</option>
-            <option value="write">Auto edits</option>
-            <option value="yolo">Full access</option>
-          </select>
-
-          {/* Project: last-worked first, with the rest one click away. */}
-          <div
-            className="home-project-picker"
-            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setText(e.target.value)}
+            onPaste={files.onPaste}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setProjectMenu(false);
+              // Mid-IME Enter confirms the composition; launching a session (and
+              // a worker process) on a half-composed word would be brutal.
+              if (e.key === "Enter" && !e.shiftKey && !composing(e)) {
+                e.preventDefault();
+                void launch();
+              }
             }}
-          >
-            <button
-              className="input home-select home-project-trigger"
-              onClick={() => setProjectMenu((v) => !v)}
-              title={projectPath || "Choose a project folder"}
-              aria-haspopup="menu"
-              aria-expanded={projectMenu}
-            >
-              <FolderIcon />
-              <span className="home-project-trigger-name">{folder ?? "Choose folder…"}</span>
-            </button>
-            {projectMenu && (
-              <div className="home-project-menu" role="menu" aria-label="Project folder">
-                {projects.map((p) => (
-                  <button
-                    key={p}
-                    className={`home-menu-item${p === projectPath ? " selected" : ""}`}
-                    role="menuitemradio"
-                    aria-checked={p === projectPath}
-                    title={p}
-                    onClick={() => {
-                      setProjectPath(p);
-                      setProjectMenu(false);
-                    }}
-                  >
-                    <span className="home-menu-head">
-                      <span className="home-menu-name">
-                        {projectDisplayName(p, prefs.projectAliases)}
-                      </span>
-                      {/* Pinned folders keep their place in the recents order —
-                          the tag is what makes them findable, not a reshuffle. */}
-                      {prefs.pinnedProjects.includes(p) && <span className="pin-tag">pinned</span>}
-                    </span>
-                    <span className="home-menu-path">{projectParent(p)}</span>
-                  </button>
-                ))}
-                {projects.length > 0 && <hr />}
-                <button className="menu-item home-menu-browse" role="menuitem" onClick={pickFolder}>
-                  <FolderIcon /> Browse…
-                </button>
-              </div>
-            )}
+          />
+          <div className="composer-controls">
+            <AttachButton onClick={() => void files.pick()} disabled={disabled} />
+            {/* The launch contract, changeable and sticky. */}
+            <PresetSelect
+              value={preset?.name}
+              title="Preset for new sessions. Your choice is remembered."
+              onPick={(p) => updatePrefs({ defaultPreset: p.name })}
+              onNew={() => setPresetDraft(true)}
+            />
+            <ApprovalSelect value={approvalMode} scope="launch" onChange={setApprovalMode} />
+            <span className="spacer" />
+            {busy && <OrbitMark size={18} spinning />}
+            <SendButton
+              onClick={() => void launch()}
+              disabled={!canLaunch}
+              title={
+                busy
+                  ? "Starting the session"
+                  : missingModel
+                    ? "This preset's model is no longer available"
+                    : projectPath
+                      ? "Start session (↩)"
+                      : "Choose a project folder first"
+              }
+            />
           </div>
+        </div>
 
+        <div className="home-context">
+          <Select
+            label="Project folder"
+            title={projectPath || "Choose a project folder"}
+            variant="ghost"
+            className="home-project-trigger"
+            menuClassName="project-menu"
+            value={projectPath}
+            onChange={pickProject}
+            options={[
+              ...choices.map((p) => {
+                const name = projectDisplayName(p, prefs.projectAliases);
+                return {
+                  value: p,
+                  label: name,
+                  icon: <ProjectTile path={p} name={name} size={18} />,
+                  description: projectParent(p),
+                  // Pinned folders keep their place in the recents order; the
+                  // tag is what makes them findable, not a reshuffle.
+                  hint: prefs.pinnedProjects.includes(p) ? "Pinned" : undefined,
+                };
+              }),
+              {
+                value: BROWSE,
+                label: "Browse…",
+                icon: <FolderPlusIcon />,
+                separated: choices.length > 0,
+              },
+            ]}
+          >
+            {folder ? (
+              <>
+                <ProjectTile path={projectPath} name={folder} size={16} />
+                <span className="select-value">{folder}</span>
+              </>
+            ) : (
+              <>
+                <FolderPlusIcon size={14} />
+                <span className="select-value">Choose a folder</span>
+              </>
+            )}
+          </Select>
+          {projectPath && !disabled && <WorkspaceChoice workspace={workspace} disabled={busy} />}
           <span className="spacer" />
           <button
-            className="btn btn-primary home-go"
-            disabled={!canLaunch}
-            onClick={launch}
-            title="Enter"
+            type="button"
+            className="btn small btn-ghost"
+            onClick={() => {
+              // Carry the folder picked here into the sheet instead of re-seeding from recents.
+              if (projectPath) setLastProjectPath(projectPath);
+              setNewSession(true);
+            }}
           >
-            {busy ? "Starting…" : "↑"}
+            <SlidersIcon size={13} />
+            More options
           </button>
         </div>
 
-        {/* Say what the preset launches with — advisors were invisible here. */}
+        {workspace.error && (
+          <div className="banner" role="alert">
+            <AlertIcon size={15} />
+            <div className="banner-body">{workspace.error}</div>
+          </div>
+        )}
+
+        {missingModel && preset && (
+          <div className="banner warn" role="alert">
+            <AlertIcon size={15} />
+            <div className="banner-body">
+              {preset.name} uses {modelLabel(models, preset.model)}, which is no longer available.
+              Choose another preset, or give this one a new model.
+            </div>
+            <div className="banner-actions">
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => useStore.getState().openSettings("presets")}
+              >
+                Edit presets
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Say who will be working: advisors used to be invisible here. */}
         {preset && (
-          <div className="hint home-preset-hint">
-            {(() => {
-              const on = preset.advisors.filter((a) => a.enabled);
-              return on.length
-                ? `Starts with advisor${on.length === 1 ? "" : "s"}: ${on.map((a) => a.name).join(", ")}`
-                : "Starts with no advisors";
-            })()}
+          <div className="crew">
+            <span className="crew-member">
+              <ProviderIcon model={preset.model} size={14} />
+              {modelLabel(models, preset.model)}
+              {preset.thinkingLevel && (
+                <span className="crew-detail">{effortName(preset.thinkingLevel)}</span>
+              )}
+            </span>
+            {advisors.length > 0 ? (
+              <>
+                <span className="crew-join">
+                  <UsersIcon size={13} /> advised by
+                </span>
+                {advisors.map((a) => (
+                  <span
+                    key={a.id}
+                    className="crew-member advisor"
+                    title={modelLabel(models, a.model)}
+                  >
+                    <ProviderIcon model={a.model} size={14} />
+                    {a.name}
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span className="crew-join">no advisors</span>
+            )}
           </div>
         )}
       </div>
 
-      <button
-        className="btn btn-ghost home-advanced"
-        onClick={() => {
-          // Carry the folder picked here into the sheet instead of re-seeding from recents.
-          if (projectPath) setLastProjectPath(projectPath);
-          setNewSession(true);
-        }}
-      >
-        New session with advisors & full options…
-      </button>
-
       {presetDraft && (
-        <div className="modal-backdrop" onMouseDown={() => setPresetDraft(false)}>
-          <div
-            className="modal preset-dialog"
-            onMouseDown={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label="New preset"
-            onKeyDown={(e) => e.key === "Escape" && setPresetDraft(false)}
-          >
-            <div className="modal-head">
-              <strong>New preset</strong>
-            </div>
-            <div className="modal-body">
-              <PresetForm
-                models={models}
-                onSave={(p) => {
-                  addPreset(p);
-                  updatePrefs({ defaultPreset: p.name });
-                  setPresetDraft(false);
-                }}
-                onCancel={() => setPresetDraft(false)}
-              />
-            </div>
-          </div>
-        </div>
+        <Modal label="New preset" className="preset-dialog" onClose={() => setPresetDraft(false)}>
+          <h2>New preset</h2>
+          <PresetForm
+            models={models}
+            onSave={(p) => {
+              addPreset(p);
+              updatePrefs({ defaultPreset: p.name });
+              setPresetDraft(false);
+            }}
+            onCancel={() => setPresetDraft(false)}
+          />
+        </Modal>
       )}
     </div>
   );

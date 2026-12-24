@@ -1,6 +1,8 @@
 import type { JSX } from "react";
-import { useEffect, useId, useState } from "react";
-import { engine } from "../engine-client";
+import { useEffect, useState } from "react";
+import { engine, errorMessage } from "../engine-client";
+import { FolderIcon, WorktreeIcon } from "./icons";
+import { Select } from "./ui/Select";
 
 interface WorkspaceSelection {
   mode: "shared" | "isolated";
@@ -36,7 +38,7 @@ export function useWorkspaceChoice(projectPath: string, disabled = false): Works
             setCapability({
               path: projectPath,
               git: false,
-              error: failure instanceof Error ? failure.message : String(failure),
+              error: errorMessage(failure),
             });
         });
     }, 200);
@@ -48,49 +50,47 @@ export function useWorkspaceChoice(projectPath: string, disabled = false): Works
   return { mode, setChoice, git, error, ready: git !== null && !error };
 }
 
+/** Where the session's edits land: its own git worktree, or the folder itself. */
 export function WorkspaceChoice({
   workspace,
   disabled,
+  variant = "ghost",
 }: {
   workspace: WorkspaceSelection;
   disabled?: boolean;
+  variant?: "field" | "ghost";
 }): JSX.Element {
-  const explanationId = useId();
+  const { git, mode, error } = workspace;
   return (
-    <label
-      className="field"
-      style={{ display: "grid", gap: 6, width: "min(720px, 100%)", marginBottom: 12 }}
+    <Select
+      label="Workspace"
+      title="Where this session's changes are made"
+      variant={variant}
+      menuClassName="workspace-menu"
+      value={mode}
+      disabled={git === null || disabled}
+      onChange={workspace.setChoice}
+      options={[
+        {
+          value: "isolated",
+          label: "Isolated worktree",
+          icon: <WorktreeIcon />,
+          disabled: !git,
+          description:
+            git === false && !error
+              ? "Needs a git repository with at least one commit."
+              : "A separate checkout of the last commit, kept after you close the session. Uncommitted changes, untracked files and installed dependencies are not copied.",
+        },
+        {
+          value: "shared",
+          label: "Project folder",
+          icon: <FolderIcon />,
+          description:
+            "Works in the folder as it is, uncommitted changes included. Sessions here share files, so their edits can overlap.",
+        },
+      ]}
     >
-      <span>Workspace</span>
-      <select
-        className="input"
-        value={workspace.mode}
-        disabled={workspace.git === null || disabled}
-        onChange={(event) =>
-          workspace.setChoice(event.target.value === "isolated" ? "isolated" : "shared")
-        }
-        aria-describedby={explanationId}
-      >
-        <option value="isolated" disabled={!workspace.git}>
-          Isolated git worktree
-        </option>
-        <option value="shared">Shared project folder</option>
-      </select>
-      <span className="hint" id={explanationId}>
-        {workspace.git === null
-          ? "Checking project…"
-          : workspace.mode === "isolated"
-            ? "Starts from committed HEAD in a separate checkout. Dirty files, untracked secrets and installed dependencies are not copied. A repository with no commits must use Shared. The worktree is retained when you close the session."
-            : "Uses the project folder as-is, including local changes. Sessions share files; selecting paths for shipping does not isolate another session’s edits in the same file."}
-        {workspace.git === false && !workspace.error
-          ? " Isolation requires a git repository with an initial commit."
-          : ""}
-      </span>
-      {workspace.error && (
-        <span className="banner" role="alert">
-          {workspace.error}
-        </span>
-      )}
-    </label>
+      {git === null ? <span className="select-value">Checking project…</span> : undefined}
+    </Select>
   );
 }

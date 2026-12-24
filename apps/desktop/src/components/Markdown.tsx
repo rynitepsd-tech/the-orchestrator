@@ -10,8 +10,9 @@
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { JSX, ReactNode } from "react";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import { useStore } from "../store";
+import { CopyButton } from "./ui/CopyButton";
 
 /**
  * A fenced code block: syntax-highlighted when hljs knows the language, with
@@ -23,7 +24,6 @@ import { useStore } from "../store";
  * this path anything but hljs output.
  */
 function CodeBlock({ lang, code }: { lang?: string; code: string }): JSX.Element {
-  const [copied, setCopied] = useState(false);
   const html = useMemo(() => {
     const h = (globalThis as { hljs?: any }).hljs;
     if (!lang || !h?.getLanguage?.(lang)) return null;
@@ -33,17 +33,9 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }): JSX.Element
       return null;
     }
   }, [lang, code]);
-  const copy = () => {
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
   return (
     <div className="md-code-wrap">
-      <button className="md-copy" onClick={copy} title="Copy code">
-        {copied ? "Copied" : "Copy"}
-      </button>
+      <CopyButton text={code} label="Copy code" />
       <pre className="md-code" data-lang={lang || undefined}>
         {html !== null ? (
           // biome-ignore lint/security/noDangerouslySetInnerHtml: hljs-escaped output only
@@ -163,78 +155,80 @@ function latexNode(tok: string, key: string): ReactNode | null {
   return null;
 }
 
+/**
+ * One alternation, leftmost match wins. Bold and italic come first and may
+ * contain code spans, because agents routinely write **`path/to/file`**; the
+ * code branch still wins wherever the backtick opens before the asterisk.
+ * Italic must hug its text, so "2 * 3 * 4" and "*.ts and *.js" stay literal.
+ */
+const INLINE_RX =
+  /(\*\*(?:`[^`\n]+`|[^*`]|\*(?!\*))+\*\*)|(`[^`\n]+`)|(\$?\\textcolor\{[^}]+\}\{(?:\\textbf\{[^}]*\}|[^{}])*\}\$?|\\textbf\{[^{}]*\})|(\*(?![\s*])(?:`[^`\n]+`|[^*`\n])*(?:`[^`\n]+`|[^*`\s])\*)|(\[(?:`[^`\n]+`|[^\]`])+\]\([^)\s]+\))/g;
+
 /** Inline spans: `code`, **bold**, *italic*, [text](url), bare URLs, file refs. */
-function renderInline(text: string, keyBase: string, projectPath?: string): ReactNode[] {
+export function renderInline(text: string, keyBase: string, projectPath?: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  // Tokenize by inline code first so markup inside code stays literal.
-  const parts = text.split(/(`[^`\n]+`)/g);
   let kn = 0;
   const k = () => kn++;
-  for (const part of parts) {
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      const code = part.slice(1, -1);
+  const rx = new RegExp(INLINE_RX);
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(text))) {
+    if (m.index > last) pushPlain(nodes, text.slice(last, m.index), keyBase, k);
+    const [tok, bold, code, latex, italic] = m;
+    const key = `${keyBase}-${k()}`;
+    if (bold) {
+      nodes.push(<strong key={key}>{renderInline(tok.slice(2, -2), key, projectPath)}</strong>);
+    } else if (italic) {
+      nodes.push(<em key={key}>{renderInline(tok.slice(1, -1), key, projectPath)}</em>);
+    } else if (code) {
+      const inner = tok.slice(1, -1);
       nodes.push(
-        PATHY_RX.test(code) ? (
-          <FileRef key={`${keyBase}-c${k()}`} text={code} projectPath={projectPath} />
+        PATHY_RX.test(inner) ? (
+          <FileRef key={key} text={inner} projectPath={projectPath} />
         ) : (
-          <code key={`${keyBase}-c${k()}`}>{code}</code>
+          <code key={key}>{inner}</code>
         ),
       );
-      continue;
-    }
-    // bold / italic / links / LaTeX-style labels on the remaining text
-    const rx =
-      /(\$?\\textcolor\{[^}]+\}\{(?:\\textbf\{[^}]*\}|[^{}])*\}\$?|\\textbf\{[^{}]*\}|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\([^)\s]+\))/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(part))) {
-      if (m.index > last) pushPlain(nodes, part.slice(last, m.index), keyBase, k);
-      const tok = m[0];
-      const latex = tok.includes("\\text") ? latexNode(tok, `${keyBase}-x${k()}`) : null;
-      if (latex) {
-        nodes.push(latex);
-      } else if (tok.startsWith("**")) {
-        nodes.push(<strong key={`${keyBase}-b${k()}`}>{tok.slice(2, -2)}</strong>);
-      } else if (tok.startsWith("*")) {
-        nodes.push(<em key={`${keyBase}-i${k()}`}>{tok.slice(1, -1)}</em>);
+    } else if (latex) {
+      nodes.push(latexNode(tok, key) ?? tok);
+    } else {
+      const lm = /^\[(.+)\]\(([^)\s]+)\)$/.exec(tok);
+      const label = lm ? renderInline(lm[1], key, undefined) : [tok];
+      if (lm && isSafeHref(lm[2])) {
+        const href = lm[2];
+        nodes.push(
+          <a
+            key={key}
+            href={href}
+            onClick={(e) => {
+              // External links open in the system browser, never the webview.
+              e.preventDefault();
+              void openUrl(href);
+            }}
+          >
+            {lm[1].replace(/`/g, "")}
+          </a>,
+        );
+      } else if (lm && PATHY_RX.test(lm[2])) {
+        // Markdown links to files, the way agents cite code: [foo.ts:42](src/foo.ts:42)
+        const target = lm[2];
+        nodes.push(
+          <button
+            type="button"
+            key={key}
+            className="file-ref file-ref-link"
+            onClick={() => openFileRef(target, projectPath)}
+          >
+            {lm[1].replace(/`/g, "")}
+          </button>,
+        );
       } else {
-        const lm = /\[([^\]]+)\]\(([^)\s]+)\)/.exec(tok);
-        if (lm && isSafeHref(lm[2])) {
-          const href = lm[2];
-          nodes.push(
-            <a
-              key={`${keyBase}-a${k()}`}
-              href={href}
-              onClick={(e) => {
-                // External links open in the system browser, never the webview.
-                e.preventDefault();
-                void openUrl(href);
-              }}
-            >
-              {lm[1]}
-            </a>,
-          );
-        } else if (lm && PATHY_RX.test(lm[2])) {
-          // Markdown links to files, the way agents cite code: [foo.ts:42](src/foo.ts:42)
-          const target = lm[2];
-          nodes.push(
-            <button
-              type="button"
-              key={`${keyBase}-a${k()}`}
-              className="file-ref file-ref-link"
-              onClick={() => openFileRef(target, projectPath)}
-            >
-              {lm[1]}
-            </button>,
-          );
-        } else {
-          nodes.push(tok);
-        }
+        nodes.push(...(lm ? ["[", ...label, `](${lm[2]})`] : label));
       }
-      last = m.index + tok.length;
     }
-    if (last < part.length) pushPlain(nodes, part.slice(last), keyBase, k);
+    last = m.index + tok.length;
   }
+  if (last < text.length) pushPlain(nodes, text.slice(last), keyBase, k);
   return nodes;
 }
 

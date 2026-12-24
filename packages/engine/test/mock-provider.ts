@@ -10,9 +10,43 @@
  *   mock-slow    long slow stream, for abort/concurrency tests
  *   mock-error   immediate provider error
  *   mock-write   write tool call creating gated.txt -> final text
+ *   mock-script  whatever the prompt says, one step per reply (see `script`)
  */
 const enc = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** One reply of `mock-script`. */
+export type ScriptStep =
+  | { text: string }
+  /** Tool calls made together, in one message. "$requestId" in a string argument is filled in. */
+  | { calls: Array<{ name: string; args: Record<string, unknown> }> }
+  /** The provider refuses the request. */
+  | { status: number; message: string };
+
+const SCRIPT_MARK = "MOCK-SCRIPT ";
+
+/** Prompt text that makes `mock-script` play `steps`, then say SCRIPT-DONE. */
+export function script(...steps: ScriptStep[]): string {
+  return `${SCRIPT_MARK}${JSON.stringify(steps)}`;
+}
+
+/** The step of the newest script in the conversation that the next reply plays. */
+function nextStep(messages: MockMessage[]): ScriptStep {
+  const at = messages.findLastIndex(
+    (message) => message.role !== "assistant" && messageText(message).includes(SCRIPT_MARK),
+  );
+  // From the first mark on: a script that starts a subagent holds that one's script.
+  const text = messageText(messages[at] ?? { role: "user" });
+  const line = at < 0 ? "[]" : text.slice(text.indexOf(SCRIPT_MARK) + SCRIPT_MARK.length);
+  const requestId = messages
+    .map((message) => messageText(message).match(/Active harness requestId: ([\w-]+)/)?.[1])
+    .findLast(Boolean);
+  const steps = JSON.parse(
+    (line.split("\n")[0] ?? "[]").replaceAll("$requestId", requestId ?? "unknown"),
+  ) as ScriptStep[];
+  const played = messages.slice(at + 1).filter((message) => message.role === "assistant").length;
+  return steps[played] ?? { text: "SCRIPT-DONE" };
+}
 
 interface MockMessage {
   role: string;
@@ -90,6 +124,11 @@ export function startMockProvider(): MockServer {
         );
       }
 
+      const step = model === "mock-script" ? nextStep(body.messages) : undefined;
+      if (step && "status" in step) {
+        return Response.json({ error: { message: step.message } }, { status: step.status });
+      }
+
       const tag = (model.split("-")[1] ?? "x").toUpperCase();
       const hasToolResult = body.messages.some((mm) => mm.role === "tool");
 
@@ -100,6 +139,29 @@ export function startMockProvider(): MockServer {
             c.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
             c.close();
           };
+
+          if (step) {
+            send(chunk(model, responseId, { role: "assistant", content: "" }));
+            if ("calls" in step) {
+              send(
+                chunk(model, responseId, {
+                  tool_calls: step.calls.map((call, index) => ({
+                    index,
+                    id: `call_script_${requests}_${index}`,
+                    type: "function",
+                    function: { name: call.name, arguments: JSON.stringify(call.args) },
+                  })),
+                }),
+              );
+              send(chunk(model, responseId, {}, "tool_calls"));
+            } else if ("text" in step) {
+              send(chunk(model, responseId, { content: step.text }));
+              send(chunk(model, responseId, {}, "stop"));
+            }
+            send(usageChunk(model, responseId, 60, 10));
+            done();
+            return;
+          }
 
           if (model === "mock-concern") {
             const firstCandidate = body.messages.some((message) =>

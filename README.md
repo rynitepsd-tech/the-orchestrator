@@ -35,11 +35,13 @@ disposes anything: session lifetime is tied to a worker process, not to what Rea
 
 - Project/session sidebar, grouped by project, with git branch, live run state (thinking,
   responding, running tool, waiting, interrupted, error), unread markers, and title search.
-- Command palette (`⌘K` or `⌘⇧P`) covers session actions and saved conversation content search.
+- The home screen is a composer: choose the folder, preset and workspace under it, type, and start.
+- `⌘K` searches sessions and saved conversation content; `⌘⇧P` lists commands.
   The History inspector searches this project or all projects and opens exact, read-only sources.
 - Explicit project decisions can be saved from a source message, edited, or deleted. They are
   local notes with provenance, never automatically injected into model context.
 - Native macOS menus and keyboard shortcuts; notifications through the system notification centre.
+- Light and dark themes, or match the system.
 - Session presets, model favourites and recents, pinned projects, and local session archiving —
   all Orchestrator-local preferences; OMP's own config is never written by this app.
 
@@ -58,9 +60,12 @@ disposes anything: session lifetime is tied to a worker process, not to what Rea
 **Transcript**
 
 - Native rendering of assistant text, reasoning, tool calls, tool output, and edit diffs with
-  per-file diffstat — not a terminal emulator.
+  per-file diffstat — not a terminal emulator. Command cards also list the files a command changed
+  and the tools it called.
+- Commands the agent leaves running, such as a dev server, are listed above the composer with a
+  Stop button.
 - Advisor cards rendered inline with upstream's own severity levels: `nit`, `concern`, `blocker`.
-- Slash-command completion in the composer, sourced from OMP's own command registry (builtins,
+- Slash commands in the composer, sourced from OMP's own command registry (built-in commands,
   skills, extensions, MCP prompts, file commands).
 - The primary explicitly submits a standalone answer. The harness publishes it only after
   required finite work and candidate-specific advisor review settle; drafts remain in work history.
@@ -87,7 +92,7 @@ disposes anything: session lifetime is tied to a worker process, not to what Rea
   are retained on close; they are not automatically deleted.
 - The inbox separates attention, work, and published results, with explicit review retry and
   restoration of remembered sessions. Restoration does not automatically restart work.
-- **MCP** status per session (server name, connection state, tool count) with reconnect, and an
+- **MCP** status per session (connection state, tools, and why a server failed) with restart, and an
   **engine diagnostics** view (per-worker PID and memory) under Settings.
 
 **Usage**
@@ -167,7 +172,7 @@ Packaging and verification:
 ```bash
 bun run release:check                 # check + build:engine + app build + packaged smoke, end to end
 cd apps/desktop && bunx tauri build   # produces the .app and .dmg, if run standalone
-bun run smoke                         # packaged smoke test: 32 checks
+bun run smoke                         # packaged smoke test: 34 checks
 bun run validate:live                 # live validation against real providers (primary, advisor,
                                        # multi-advisor, subagent, resume, concurrent, fork)
 ```

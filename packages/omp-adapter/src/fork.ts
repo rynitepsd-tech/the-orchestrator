@@ -30,15 +30,23 @@ export async function forkSessionFile(
   // forkFrom writes the new file atomically before returning, so the fork is
   // discoverable and resumable even if no prompt is ever sent to it.
   const manager = await SessionManager.forkFrom(sourcePath, cwd, dir);
-  if (title) {
-    try {
-      await (manager as any).setSessionName?.(title, "user");
-    } catch {
-      /* cosmetic */
+  try {
+    if (title) {
+      try {
+        await manager.setSessionName(title, "user");
+      } catch {
+        /* cosmetic */
+      }
     }
+    return {
+      path: manager.getSessionFile() ?? "",
+      ompSessionId: manager.getSessionId(),
+    };
+  } finally {
+    // This process only makes the copy; a worker opens it. An OMP 19.8
+    // manager owns its session until it is closed, so leaving this one open
+    // made the worker see the fork as someone else's and move on to a second
+    // file: every fork showed up twice in the sidebar.
+    await manager.close();
   }
-  return {
-    path: String((manager as any).getSessionFile?.() ?? ""),
-    ompSessionId: String((manager as any).getSessionId?.() ?? ""),
-  };
 }

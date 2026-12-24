@@ -23,7 +23,9 @@
  */
 
 import { createReadStream } from "node:fs";
+import { basename } from "node:path";
 import { createInterface } from "node:readline";
+import { CHANGE_JOURNAL_FILE } from "@oh-my-pi/pi-coding-agent/session/artifacts-dir-entries";
 import type { UsageRecord } from "@orchestrator/protocol";
 import { usageMessageId, usageRecordFromMessage } from "./usage-extract";
 
@@ -58,6 +60,9 @@ export async function readSessionFileUsage(
   filePath: string,
   actor?: TranscriptActor,
 ): Promise<SessionFileUsage | null> {
+  // OMP 19.x keeps its record of file changes beside the nested transcripts,
+  // under the same extension. Nobody spent anything in it.
+  if (basename(filePath) === CHANGE_JOURNAL_FILE) return null;
   let ompSessionId = "";
   let cwd = "";
   let title: string | undefined;

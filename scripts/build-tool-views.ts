@@ -1,29 +1,26 @@
 /**
- * Build OMP's <omp-tool-view> web-component bundle for the desktop app.
+ * Vendor OMP's <omp-tool-view> web-component bundle for the desktop app.
  *
- * Up to OMP 18.13 the npm package shipped this bundle prebuilt
- * (`src/export/html/tool-views.generated.js`) and a sync script copied it on
- * every build. OMP 18.14 moved its HTML export to a hosted viewer and stopped
- * publishing the standalone bundle, so it is now built here from OMP's own
- * source — the same entry point and the same recipe upstream used
- * (`packages/collab-web/src/tool-render/standalone.tsx`: one IIFE, React
- * included, CSS inlined).
+ * OMP ships the bundle in its npm package (`dist/tool-views.js`: one script,
+ * React included, CSS inlined). It was missing from OMP 18.14 to 19.8.2 and
+ * had to be built from a source checkout; the published file is back, so this
+ * copies the one that belongs to the installed, pinned version.
  *
- * The output is checked in. Run this on every OMP bump:
+ * The output is checked in. Run this on every OMP bump, after `bun install`:
  *
- *   git clone --depth 1 --branch v<PIN> https://github.com/can1357/oh-my-pi <dir>
- *   bun scripts/build-tool-views.ts <dir>
+ *   bun scripts/build-tool-views.ts
  *
- * `omp-pin.test.ts` fails when the committed bundle was built from a
- * different OMP version than the pin, so a bump cannot ship stale tool cards.
+ * `omp-pin.test.ts` fails when the committed bundle is not the one in the
+ * pinned package, so a bump cannot ship stale tool cards.
  */
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const pkg = join(root, "packages/engine/node_modules/@oh-my-pi/pi-coding-agent");
+const src = join(pkg, "dist/tool-views.js");
 const dst = join(root, "apps/desktop/src/vendor/tool-views.generated.js");
 
 function fail(message: string): never {
@@ -35,86 +32,30 @@ function readJson(path: string): Record<string, any> {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
-const checkoutArg = process.argv[2];
-if (!checkoutArg) {
-  fail("usage: bun scripts/build-tool-views.ts <path to an oh-my-pi checkout at the pinned tag>");
-}
-const checkout = resolve(checkoutArg);
-const collabSrc = join(checkout, "packages/collab-web/src");
-const entry = "src/tool-render/standalone.tsx";
-if (!existsSync(join(collabSrc, "tool-render/standalone.tsx"))) {
-  fail(`${checkout} is not an oh-my-pi checkout: packages/collab-web/${entry} is missing`);
-}
-
-// The checkout must be the pinned OMP: the renderers read each tool's
-// args/details shapes, which is exactly what changes between versions.
+// The renderers read each tool's args/details shapes, which is exactly what
+// changes between versions, so the bundle has to come from the pinned OMP.
 const pin = String(
   readJson(join(root, "packages/engine/package.json")).dependencies["@oh-my-pi/pi-coding-agent"],
 );
-const checkoutVersion = String(readJson(join(checkout, "packages/utils/package.json")).version);
-if (checkoutVersion !== pin) {
-  fail(`the checkout is OMP ${checkoutVersion}, but this repo pins ${pin}`);
+const installed = String(readJson(join(pkg, "package.json")).version);
+if (installed !== pin) {
+  fail(`OMP ${installed} is installed, but this repo pins ${pin}: run \`bun install\` first`);
 }
-
-// Third-party versions come from upstream's own catalog, so the bundle is
-// built against what upstream tested the renderers with.
-const catalog: Record<string, string> = readJson(join(checkout, "package.json")).workspaces
-  ?.catalog;
-const dependencies: Record<string, string> = {
-  "@oh-my-pi/pi-utils": pin,
-  "@oh-my-pi/pi-wire": pin,
-};
-for (const name of ["react", "react-dom", "katex"]) {
-  const version = catalog?.[name];
-  if (!version) fail(`upstream's catalog no longer lists ${name}; update this script`);
-  dependencies[name] = version;
-}
-
-// Build from a copy: nothing is installed into, or run from, the checkout.
-const work = mkdtempSync(join(tmpdir(), "omp-tool-views-"));
-try {
-  cpSync(collabSrc, join(work, "src"), { recursive: true });
-  await Bun.write(
-    join(work, "package.json"),
-    JSON.stringify({ name: "omp-tool-views-build", private: true, dependencies }, null, 2),
+if (!existsSync(src)) {
+  fail(
+    `OMP ${pin} does not ship dist/tool-views.js. Build it in an upstream checkout with packages/collab-web/scripts/build-tool-views.ts, and update this script.`,
   );
-  const install = Bun.spawnSync([process.execPath, "install", "--no-save"], {
-    cwd: work,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (install.exitCode !== 0) fail("installing the bundle's dependencies failed");
-
-  const result = await Bun.build({
-    entrypoints: [join(work, entry)],
-    target: "browser",
-    format: "iife",
-    minify: true,
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-  });
-  if (!result.success) {
-    for (const log of result.logs) console.error(String(log));
-    fail("bundling the tool views failed");
-  }
-
-  let js = "";
-  let css = "";
-  for (const artifact of result.outputs) {
-    if (artifact.path.endsWith(".css")) css += await artifact.text();
-    else if (artifact.path.endsWith(".js")) js += await artifact.text();
-    else fail(`unexpected bundle output: ${artifact.path}`);
-  }
-  if (!js) fail("the bundle produced no JavaScript");
-  if (!js.includes("omp-tool-view")) fail("the bundle does not register <omp-tool-view>");
-
-  const styleInject = css
-    ? `(()=>{var s=document.createElement("style");s.dataset.ompToolViews="";s.textContent=${JSON.stringify(css.trim())};(document.head||document.documentElement).appendChild(s);})();\n`
-    : "";
-  const banner = `// Auto-generated by scripts/build-tool-views.ts from OMP v${pin} (packages/collab-web/${entry}) - DO NOT EDIT\n`;
-  mkdirSync(dirname(dst), { recursive: true });
-  await Bun.write(dst, banner + styleInject + js);
-  const kib = ((banner.length + styleInject.length + js.length) / 1024).toFixed(1);
-  console.log(`built omp-tool-view bundle from OMP v${pin} -> ${dst} (${kib} KiB)`);
-} finally {
-  rmSync(work, { recursive: true, force: true });
 }
+
+const js = readFileSync(src, "utf8");
+if (!js.includes("omp-tool-view")) fail("the bundle does not register <omp-tool-view>");
+// The app's content security policy is `script-src 'self'`: code that builds
+// more code from strings would be refused at runtime, card by card.
+if (/\beval\(|\bnew Function\b/.test(js)) {
+  fail("the bundle evaluates strings as code, which the app's content security policy refuses");
+}
+
+const banner = `// Copied by scripts/build-tool-views.ts from OMP v${pin} (@oh-my-pi/pi-coding-agent dist/tool-views.js) - DO NOT EDIT\n`;
+writeFileSync(dst, banner + js);
+const kib = (Buffer.byteLength(banner + js) / 1024).toFixed(1);
+console.log(`copied the omp-tool-view bundle of OMP v${pin} -> ${dst} (${kib} KiB)`);

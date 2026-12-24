@@ -46,8 +46,12 @@ describe("OMP pin coherence", () => {
     const manifest = "packages/omp-adapter/package.json";
     expect(dependencyVersion(manifest, "@oh-my-pi/pi-coding-agent")).toBe(PIN);
     expect(dependencyVersion(manifest, "@oh-my-pi/pi-ai")).toBe(PIN);
-    // The adapter reads curated extended-context maxima from the catalog.
+    // The adapter reads provider names and curated context maxima from the catalog.
     expect(dependencyVersion(manifest, "@oh-my-pi/pi-catalog")).toBe(PIN);
+    // Worker threads are set up through a module-level value in pi-utils, so a
+    // second copy would leave OMP without them (see `hostOmpWorkers`).
+    expect(dependencyVersion(manifest, "@oh-my-pi/pi-utils")).toBe(PIN);
+    expect(dependencyVersion("packages/engine/package.json", "@oh-my-pi/pi-utils")).toBe(PIN);
   });
 
   test("the build constant and the smoke assertion agree", () => {
@@ -105,14 +109,18 @@ describe("OMP pin coherence", () => {
     }
   });
 
-  test("the vendored tool-view bundle was built from the pinned OMP", () => {
-    // OMP stopped publishing its <omp-tool-view> bundle in the npm package
-    // (18.14), so it is built from upstream source by
-    // `scripts/build-tool-views.ts` and checked in. The renderers read each
-    // tool's args/details shapes; a bundle from another version draws the
-    // wrong cards without any error. The script stamps the version it built.
-    const banner = read("apps/desktop/src/vendor/tool-views.generated.js").slice(0, 300);
-    expect(banner.split("\n")[0]).toContain(`from OMP v${PIN} `);
+  test("the vendored tool-view bundle is the one in the pinned OMP", () => {
+    // The renderers read each tool's args/details shapes; a bundle from
+    // another version draws the wrong cards without any error. The desktop
+    // app's copy is checked in, so compare it with the installed package.
+    const vendored = read("apps/desktop/src/vendor/tool-views.generated.js");
+    const firstLine = vendored.indexOf("\n") + 1;
+    expect(vendored.slice(0, firstLine)).toContain(`from OMP v${PIN} `);
+    const shipped = read(
+      "packages/engine/node_modules/@oh-my-pi/pi-coding-agent/dist/tool-views.js",
+    );
+    // Not toBe on the text: a mismatch would print 600 KB of minified code.
+    expect(vendored.slice(firstLine) === shipped).toBe(true);
   });
 
   test("the compatibility table states the version that actually ships", () => {

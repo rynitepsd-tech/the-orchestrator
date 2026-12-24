@@ -13,6 +13,8 @@
  * packaged build would boot a second supervisor instead of a worker and no
  * session would ever start.
  */
+import { materializeDatalessFiles } from "@oh-my-pi/pi-utils/dataless-files";
+import { declareWorkerHostEntry } from "@oh-my-pi/pi-utils/worker-host";
 import { logger, protectStdout } from "./logging";
 
 // Long prompt-cache retention: providers that support it (Anthropic's 1-hour
@@ -35,7 +37,8 @@ process.env.PI_CACHE_RETENTION ??= "long";
 //
 //   - hidden `__omp_worker_*` selectors — the per-user daemon, shell services
 //     and PTY commands, the JS eval kernel, tiny/speech model workers, and the
-//     worker threads those processes start;
+//     worker threads that both those processes and ours start (see
+//     `hostOmpWorkers` below);
 //   - plain CLI commands — `browser-relay` (daemonized for authenticated
 //     browser tooling) and, since OMP 19, `worktree add`: the bash tool
 //     rewrites an agent's `git worktree add` into `<execPath> worktree add …`.
@@ -49,21 +52,54 @@ const cliArgs = process.argv.slice(2);
 if (cliArgs.includes("--orchestrator-worker")) {
   // stdout is protocol-only: must happen before anything else can log.
   protectStdout();
+  hostOmpWorkers();
   // The worker module takes over the process and exits on its own.
   await import("./worker/main");
 } else if (cliArgs.length > 0) {
   // stdout stays untouched here — it is OMP's (a shell service's output, a
   // command's result), not this engine's protocol channel.
-  // The compiled build defines PI_COMPILED, so the import itself
-  // self-dispatches `runCli(process.argv.slice(2))`; dev builds need the
-  // explicit call (the define also compiles this branch away there).
-  const cli = await import("@oh-my-pi/pi-coding-agent/cli");
-  if (process.env.PI_COMPILED !== "true") {
-    await cli.runCli(cliArgs);
+  if (Bun.isMainThread) {
+    // The compiled build defines PI_COMPILED, so the import itself
+    // self-dispatches `runCli(process.argv.slice(2))`; dev builds need the
+    // explicit call (the define also compiles this branch away there).
+    const cli = await import("@oh-my-pi/pi-coding-agent/cli");
+    if (process.env.PI_COMPILED !== "true") {
+      await cli.runCli(cliArgs);
+    }
+  } else {
+    // A worker thread always self-dispatches. `require`, because the parent
+    // has already posted the thread's first message: Bun delivers it once, at
+    // the first turn of the event loop, and an awaited import can yield before
+    // OMP is listening. The message is then gone and the parent waits for an
+    // answer that never comes.
+    require("@oh-my-pi/pi-coding-agent/cli.js");
   }
 } else {
   protectStdout();
+  hostOmpWorkers();
   await runSupervisor();
+}
+
+/**
+ * The two things OMP's CLI does when it is the process entry and that OMP
+ * leaves undone in a process like ours, which only imports the SDK. The CLI
+ * branch above does them itself.
+ *
+ * Declaring the worker host tells OMP to start its worker threads by running
+ * this file with a selector. Without it OMP looks for `./lease-worker.ts` and
+ * friends next to its own source, which does not exist inside a compiled
+ * binary. OMP 19.8 blocks on its session-lease thread, so a thread that cannot
+ * load froze the whole session for 10 seconds at a time, from the first bash
+ * command on.
+ *
+ * It also makes OMP's subagent worker threads available. The session worker
+ * turns those off (`task.workerThreads`), so subagents run as they always did.
+ */
+function hostOmpWorkers(): void {
+  declareWorkerHostEntry();
+  // macOS: let reads of files that iCloud moved off this disk download them
+  // instead of failing. Children inherit it. A no-op elsewhere; never throws.
+  materializeDatalessFiles();
 }
 
 // --- supervisor role -------------------------------------------------------

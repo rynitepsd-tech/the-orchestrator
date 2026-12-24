@@ -12,7 +12,7 @@
  * Usage: bun run scripts/smoke-packaged.ts [path/to/The Orchestrator.app]
  */
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { PROTOCOL_VERSION, type ProductEvent, type TaskSnapshot } from "../packages/protocol/src";
 import { checker, makeProject, removeProjects, waitFor } from "./lib";
 
@@ -125,6 +125,24 @@ void (async () => {
   }
 })();
 
+/**
+ * The slowest answer to a cheap request, asked over and over for `durationMs`.
+ * The worker answers these from memory, so a slow one means its event loop was
+ * blocked, which in the app is a session that ignores every click.
+ */
+async function slowestReply(sessionId: string, durationMs: number): Promise<number> {
+  let slowest = 0;
+  const end = Date.now() + durationMs;
+  for (let i = 0; Date.now() < end; i++) {
+    const asked = performance.now();
+    send("session.advisors.get", { sessionId }, `ping${i}`);
+    await waitFor(() => !!findResp(`ping${i}`), 60_000);
+    slowest = Math.max(slowest, performance.now() - asked);
+    await Bun.sleep(200);
+  }
+  return slowest;
+}
+
 const send = (type: string, payload: unknown, requestId: string) =>
   proc.stdin.write(
     `${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId, type, payload })}\n`,
@@ -140,7 +158,7 @@ try {
   if (!ready) throw new Error("engine never became ready");
 
   const info = findEvent("engine.ready").event.info;
-  check("reports the pinned OMP version", info.ompVersion === "19.0.1", `OMP ${info.ompVersion}`);
+  check("reports the pinned OMP version", info.ompVersion === "19.8.14", `OMP ${info.ompVersion}`);
   check("engine architecture reported", info.arch === process.arch, info.arch);
 
   // 2. discovers the user's real OMP config
@@ -202,6 +220,21 @@ try {
     );
     check("streams a turn to completion", finished);
 
+    // The turn's bash command started OMP's per-user daemon, and from then on
+    // the worker asks it, synchronously, for ownership of the session file.
+    // That goes through a thread started from the engine binary: when the
+    // thread cannot load, every claim blocks the worker for 10 seconds, with
+    // retries for as long as the session lives. A source checkout loads the
+    // thread from its own file and never shows this. Starting the thread
+    // blocks too, once per session: 2.6 seconds on a busy machine. The limit
+    // sits well above that and clearly below 10.
+    const slowest = await slowestReply(sid, 25_000);
+    check(
+      "keeps answering after a shell command",
+      slowest < 8_000,
+      `slowest reply ${Math.round(slowest)} ms`,
+    );
+
     const toolEnd = frames.find((f) => f.event?.type === "tool.end");
     check(
       "executes a real tool inside the packaged app",
@@ -248,6 +281,15 @@ try {
     );
 
     // 7c. fork with upstream semantics, packaged
+    const projectSessions = async (id: string): Promise<number> => {
+      send("sessions.discover", {}, id);
+      await waitFor(() => !!findResp(id), 60_000);
+      // By folder name: macOS reports /var/… and /private/var/… for one folder.
+      return (findResp(id)?.result?.sessions ?? []).filter((s: any) =>
+        String(s.cwd).endsWith(basename(project)),
+      ).length;
+    };
+    const beforeFork = await projectSessions("d2");
     send("session.fork", { sessionId: sid, title: "Smoke fork" }, "f1");
     await waitFor(() => !!findResp("f1"), 90_000);
     const forked = findResp("f1");
@@ -256,6 +298,19 @@ try {
       forked?.ok === true && forked.result.session.sessionId !== sid,
       forked?.error?.message,
     );
+    if (forked?.ok) {
+      // A turn in the fork, because the worker only finds out on its first
+      // write whether the file is its own to write.
+      const forkId = forked.result.session.sessionId;
+      send("session.prompt", { sessionId: forkId, text: "smoke" }, "pr-fork");
+      await waitFor(
+        () =>
+          frames.some((f) => f.event?.type === "session.finished" && f.event.sessionId === forkId),
+        120_000,
+      );
+      const added = (await projectSessions("d3")) - beforeFork;
+      check("a fork adds exactly one session", added === 1, `${added} added`);
+    }
 
     // 7d. the approval bridge, end to end in the packaged binary
     send(

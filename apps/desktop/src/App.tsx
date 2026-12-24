@@ -26,10 +26,13 @@ import type { JSX } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
+import { EngineBanners } from "./components/EngineBanners";
+import { Header } from "./components/Header";
 import { Home } from "./components/Home";
 import { Inbox } from "./components/Inbox";
 import { Inspector } from "./components/Inspector";
-import { FolderIcon, PanelLeftIcon, PanelRightIcon } from "./components/icons";
+import { StoppedIcon } from "./components/icons";
+import { JobsDock } from "./components/JobsDock";
 import { NewSession } from "./components/NewSession";
 import { Onboarding } from "./components/Onboarding";
 import { PendingBar } from "./components/PendingBar";
@@ -42,7 +45,10 @@ import { SourceViewer } from "./components/SourceViewer";
 import { TodoStrip } from "./components/TodoStrip";
 import { Transcript } from "./components/Transcript";
 import { UsageCenter } from "./components/UsageCenter";
+import { OrbitMark } from "./components/ui/marks";
+import { TooltipLayer } from "./components/ui/TooltipLayer";
 import { engine } from "./engine-client";
+import { composing } from "./lib/keys";
 import {
   basename,
   hasLocalPrefs,
@@ -50,16 +56,10 @@ import {
   sanitizePrefs,
   setPrefsSink,
 } from "./lib/prefs";
-import { checkForUpdates, installUpdate } from "./lib/updater";
-import {
-  activeTask,
-  fmtTokens,
-  modelBasename,
-  runStateLabel,
-  type SessionView,
-  taskPhaseLabel,
-  useStore,
-} from "./store";
+import { inSession, showInTab } from "./lib/session-events";
+import { applyTheme } from "./lib/theme";
+import { checkForUpdates } from "./lib/updater";
+import { inspectable, type SessionView, useStore, workerGone } from "./store";
 
 export function App(): JSX.Element {
   const s = useStore();
@@ -116,11 +116,7 @@ export function App(): JSX.Element {
   }, []);
 
   // ---- theme --------------------------------------------------------------
-  useEffect(() => {
-    const root = document.documentElement;
-    if (s.prefs.theme === "system") root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", s.prefs.theme);
-  }, [s.prefs.theme]);
+  useEffect(() => applyTheme(s.prefs.theme), [s.prefs.theme]);
 
   // ---- updates ------------------------------------------------------------
   // Silent checks: at startup, again shortly after (a launch can race a fresh
@@ -245,6 +241,8 @@ export function App(): JSX.Element {
               message: e.message,
               placeholder: e.placeholder,
               allowEmpty: e.allowEmpty,
+              secret: e.secret,
+              confirm: e.confirm,
             });
           } else if (e.message) {
             st.setAuthNotice(e.message);
@@ -264,8 +262,10 @@ export function App(): JSX.Element {
 
     engine.onSupervisor = (ev) => {
       const st = useStore.getState();
-      if (ev.kind === "exited") {
-        st.setEngineStage("offline");
+      // A restart that was asked for announces only the new process, so the old
+      // one's end is read from that. At launch there is no session to touch.
+      if (ev.kind === "exited" || ev.kind === "spawning") {
+        if (ev.kind === "exited") st.setEngineStage("offline");
         // Never pretend an in-flight request survived a dead process.
         st.markAllInterrupted(
           "The engine stopped. This session was interrupted; its transcript is preserved.",
@@ -398,29 +398,12 @@ export function App(): JSX.Element {
     firstMessage: string,
     presetName?: string,
     attachments: Array<{ kind: "image" | "file"; name: string; path: string }> = [],
-  ) => {
+  ): Promise<boolean> => {
     const id = await createSession(config);
-    if (!id) return;
+    if (!id) return false;
     if (presetName) useStore.getState().setSessionPreset(id, presetName);
-    useStore.getState().apply({
-      type: "user.message",
-      sessionId: id,
-      messageId: `u${Date.now()}`,
-      text: firstMessage,
-      attachments: attachments.map((a) => ({ kind: a.kind, name: a.name, path: a.path })),
-    });
-    void engine
-      .request("session.prompt", {
-        sessionId: id,
-        text: firstMessage,
-        whenBusy: "steer",
-        attachments: attachments.length
-          ? attachments.map((a) => ({ kind: a.kind, path: a.path }))
-          : undefined,
-      })
-      .catch((e) => {
-        useStore.getState().setEngineError(e);
-      });
+    sendTo(id, firstMessage, "steer", attachments);
+    return true;
   };
 
   // Whole-row click makes accidental double-activation easy; one resume of the
@@ -439,21 +422,18 @@ export function App(): JSX.Element {
       const prefs = useStore.getState().prefs;
       const remembered = prefs.sessionPresetByPath[d.path];
       const preset = remembered ? prefs.presets.find((p) => p.name === remembered) : undefined;
-      const advisors = preset?.advisors.map((a) => ({ ...a })) ?? [];
       const oldView = Object.values(useStore.getState().sessions).find(
         (v) => v.summary.ompSessionPath === d.path,
       );
-      if (
-        oldView &&
-        !oldView.interrupted &&
-        oldView.summary.runState !== "hibernated" &&
-        oldView.summary.runState !== "interrupted" &&
-        oldView.summary.runState !== "error"
-      ) {
+      if (oldView && !workerGone(oldView) && oldView.summary.runState !== "error") {
         useStore.getState().select(oldView.summary.sessionId);
         return oldView.summary.sessionId;
       }
-      const oldDraft = oldView ? useStore.getState().drafts[oldView.summary.sessionId] : undefined;
+      // Woken, a session goes on with what it had, which may differ from its
+      // preset by now. Only one reopened from disk is told the preset again.
+      const advisors = (oldView ? oldView.advisors : (preset?.advisors ?? [])).map((a) => ({
+        ...a,
+      }));
       // Closing an idle/stopped worker does not send a prompt. Keep its UI
       // transcript until replacement succeeds, so failed recovery loses nothing.
       if (oldView) await engine.request("sessions.close", { sessionId: oldView.summary.sessionId });
@@ -467,8 +447,9 @@ export function App(): JSX.Element {
         // Slow mode on Claude and extended context are runtime-only in the
         // worker (never written to OMP's config or the session file), so a
         // woken or recovered session must be told again what it was running.
-        slowMode: oldView?.summary.slowMode || preset?.slowMode || undefined,
-        extendedContext: oldView?.summary.extendedContext || preset?.extendedContext || undefined,
+        slowMode: (oldView ? oldView.summary.slowMode : preset?.slowMode) || undefined,
+        extendedContext:
+          (oldView ? oldView.summary.extendedContext : preset?.extendedContext) || undefined,
         // Restore the session's remembered approval mode at boot, so the
         // tier gate is correct from the first tool call.
         approvalMode: prefs.sessionApprovalByPath[d.path] as
@@ -478,10 +459,14 @@ export function App(): JSX.Element {
           | undefined,
       });
       useStore.getState().addProject(proj.project);
+      // The composer holds what is typed until it leaves the session; have it
+      // hand that over first, or it would be parked under an id that is gone.
+      window.dispatchEvent(new CustomEvent("orchestrator:park-draft"));
+      const draft = oldView && useStore.getState().drafts[oldView.summary.sessionId];
       useStore.getState().addSession(res.session, advisors, { resumed: true });
-      if (oldDraft) useStore.getState().setDraft(res.session.sessionId, oldDraft);
+      if (draft) useStore.getState().setDraft(res.session.sessionId, draft);
       if (oldView) useStore.getState().removeSession(oldView.summary.sessionId);
-      if (preset?.model) {
+      if (!oldView && preset?.model) {
         void engine
           .request("session.setModel", {
             sessionId: res.session.sessionId,
@@ -490,17 +475,17 @@ export function App(): JSX.Element {
           })
           .catch(() => {});
       }
-      if (preset?.fastMode) {
+      if (!oldView && preset?.fastMode) {
         void engine
           .request("session.setFastMode", { sessionId: res.session.sessionId, enabled: true })
           .catch(() => {});
       }
-      if (preset?.slowMode) {
+      if (!oldView && preset?.slowMode) {
         void engine
           .request("session.setSlowMode", { sessionId: res.session.sessionId, enabled: true })
           .catch(() => {});
       }
-      if (preset?.extendedContext) {
+      if (!oldView && preset?.extendedContext) {
         void engine
           .request("session.setExtendedContext", {
             sessionId: res.session.sessionId,
@@ -572,18 +557,11 @@ export function App(): JSX.Element {
     }
   }
   for (const v of Object.values(s.sessions)) {
-    if (
-      v.summary.ompSessionPath &&
-      (v.interrupted || v.summary.runState === "hibernated" || v.summary.runState === "interrupted")
-    )
+    if (v.summary.ompSessionPath && workerGone(v))
       recoverable.set(v.summary.ompSessionPath, asDiscovered(v));
   }
   for (const v of Object.values(s.sessions)) {
-    if (
-      v.summary.ompSessionPath &&
-      !v.interrupted &&
-      !["hibernated", "interrupted", "error"].includes(v.summary.runState)
-    ) {
+    if (v.summary.ompSessionPath && !workerGone(v) && v.summary.runState !== "error") {
       recoverable.delete(v.summary.ompSessionPath);
     }
   }
@@ -592,6 +570,7 @@ export function App(): JSX.Element {
     if (restoring || resuming.current) return;
     setRestoring(true);
     const failures: string[] = [];
+    const total = recoverable.size;
     try {
       // Sequential restore avoids a burst of worker/MCP startup. No prompt is replayed.
       for (const d of recoverable.values()) {
@@ -599,7 +578,11 @@ export function App(): JSX.Element {
         useStore.getState().setMainView("inbox");
       }
       if (failures.length)
-        throw new Error(`Could not restore: ${failures.join(", ")}. Other sessions were restored.`);
+        throw new Error(
+          `Could not restore: ${failures.join(", ")}.${
+            failures.length < total ? " The others were restored." : ""
+          }`,
+        );
     } finally {
       setRestoring(false);
     }
@@ -661,7 +644,7 @@ export function App(): JSX.Element {
         // and the text (its only surviving copy) goes back to the composer.
         const st = useStore.getState();
         st.removeTranscriptItem(id, messageId);
-        st.setComposerPrefill({ sessionId: id, text });
+        st.setComposerPrefill({ sessionId: id, text, attachments });
         st.setEngineError(e);
       });
   };
@@ -676,16 +659,11 @@ export function App(): JSX.Element {
     const view = useStore.getState().sessions[id];
     // Only the message the user just submitted is sent after recovery.
     // The interrupted task's previous prompt is never automatically repeated.
-    if (
-      view?.summary.ompSessionPath &&
-      (view.interrupted ||
-        view.summary.runState === "hibernated" ||
-        view.summary.runState === "interrupted")
-    ) {
+    if (view?.summary.ompSessionPath && workerGone(view)) {
       void (async () => {
         const newId = await resumeSession(asDiscovered(view));
         if (newId) sendTo(newId, text, whenBusy, attachments);
-        else useStore.getState().setComposerPrefill({ sessionId: id, text });
+        else useStore.getState().setComposerPrefill({ sessionId: id, text, attachments });
       })();
       return;
     }
@@ -734,21 +712,20 @@ export function App(): JSX.Element {
       listen("menu://session-abort", () => abort()),
       listen("menu://session-compact", () => {
         const id = st().visibleSessionId;
-        if (id) void engine.request("session.compact", { sessionId: id }).catch(() => {});
+        if (id)
+          void engine
+            .request("session.compact", { sessionId: id })
+            .catch((e) => st().setEngineError(e));
       }),
       listen("menu://session-fork", () => {
         const id = st().visibleSessionId;
         if (id) void forkSession(id);
       }),
-      listen("menu://session-model", () =>
-        window.dispatchEvent(new CustomEvent("orchestrator:change-model")),
-      ),
-      listen("menu://session-advisors", () =>
-        window.dispatchEvent(new CustomEvent("orchestrator:configure-advisors")),
-      ),
+      listen("menu://session-model", () => inSession("change-model")),
+      listen("menu://session-advisors", () => inSession("configure-advisors")),
       listen("menu://settings", () => st().setMainView("settings")),
       listen("menu://view-usage", () => st().setMainView("usage")),
-      listen("menu://view-changes", () => st().setInspectorTab("changes")),
+      listen("menu://view-changes", () => showInTab("changes")),
     ];
     return () => {
       void Promise.all(uns).then((fns) => {
@@ -760,6 +737,7 @@ export function App(): JSX.Element {
   // ---- keyboard -----------------------------------------------------------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (composing(e)) return;
       const meta = e.metaKey || e.ctrlKey;
       const st = useStore.getState();
       if (meta && !e.shiftKey && e.key.toLowerCase() === "n") {
@@ -806,6 +784,17 @@ export function App(): JSX.Element {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // A menu left open would lie on top of what opens next.
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("orchestrator:dismiss"));
+  }, [s.paletteOpen, s.mainView, s.newSessionOpen]);
+
+  // Back from Settings, typing goes on where it was.
+  useEffect(() => {
+    if (s.mainView === "sessions" && document.activeElement === document.body)
+      document.querySelector<HTMLElement>(".main-page .composer-input")?.focus();
+  }, [s.mainView]);
+
   const discoverAdvisors = useCallback(async (projectPath: string): Promise<AdvisorConfig[]> => {
     try {
       const env = await engine.request("project.environment", { path: projectPath });
@@ -816,206 +805,46 @@ export function App(): JSX.Element {
   }, []);
 
   // ---- render -------------------------------------------------------------
-  const stageLabel: Record<string, string> = {
-    starting: "Starting engine",
-    "loading-config": "Loading OMP configuration",
-    "loading-models": "Loading models",
-    ready: "Ready",
-    stopping: "Stopping",
-    offline: "Engine offline",
+  // Settings and Usage are pages of their own; the inspector describes a session,
+  // or shows a file that a saved conversation linked to.
+  const showInspector = s.inspectorOpen && inspectable(s);
+  const inSettings = s.mainView === "settings";
+  const previewShown = Boolean(view?.previewUrl && previewOpen[view.summary.sessionId]);
+  const togglePreview = () => {
+    const id = view?.summary.sessionId;
+    if (id) setPreviewOpen((p) => ({ ...p, [id]: !p[id] }));
   };
 
-  const enabledAdvisors = view?.advisors.filter((a) => a.enabled) ?? [];
-
-  const showInspector = s.inspectorOpen && s.mainView !== "usage";
-
-  const task = view ? activeTask(view) : undefined;
-  const crumbStatus =
-    task && task.phase !== "complete"
-      ? taskPhaseLabel(task.phase)
-      : view && isActiveRunState(view.summary.runState)
-        ? (view.summary.activity ?? runStateLabel(view.summary.runState))
-        : undefined;
-
-  const projectName = view
-    ? projectDisplayName(view.summary.projectPath, s.prefs.projectAliases)
-    : undefined;
-
-  const gridColumns = `${s.sidebarOpen ? `${s.prefs.sidebarWidth}px` : "0px"} 1fr ${
-    showInspector ? `${s.prefs.inspectorWidth}px` : "0px"
-  }`;
-
-  const sidebarToggle = (
-    <button
-      className={`icon-btn${s.sidebarOpen ? " on" : ""}`}
-      title="Toggle sidebar (⌘1)"
-      onClick={() => s.toggleSidebar()}
-    >
-      <PanelLeftIcon />
-    </button>
-  );
-  const logo = (
-    <span className="titlebar-logo" data-tauri-drag-region>
-      <span className="logo-the">The</span>
-      <span className="logo-orchestrator">Orchestrator</span>
-    </span>
-  );
-  const inspectorToggle = (
-    <button
-      className={`icon-btn${showInspector ? " on" : ""}`}
-      title="Toggle inspector (⌘2)"
-      onClick={() => s.toggleInspector()}
-    >
-      <PanelRightIcon />
-    </button>
-  );
+  // The side columns give way before the conversation does: their widths were
+  // set in a window that may since have been made smaller.
+  const gridColumns = [
+    s.sidebarOpen && `minmax(220px, ${s.prefs.sidebarWidth}px)`,
+    "minmax(260px, 1fr)",
+    showInspector && `minmax(280px, ${s.prefs.inspectorWidth}px)`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="app" style={{ gridTemplateColumns: gridColumns }}>
-      {/* data-tauri-drag-region is what actually makes the window draggable
-          in Tauri; -webkit-app-region is an Electron-ism and does nothing.
-          The bar mirrors the app's three columns: the stretches above the
-          sidebar and inspector share their darker ground, T3-style. */}
-      <header
-        className="titlebar"
-        style={{ gridTemplateColumns: gridColumns }}
-        data-tauri-drag-region
-      >
-        {s.sidebarOpen && (
-          <div className="titlebar-left" data-tauri-drag-region>
-            {sidebarToggle}
-            {logo}
-          </div>
-        )}
-        <div className={`titlebar-main${s.sidebarOpen ? "" : " no-left"}`} data-tauri-drag-region>
-          {!s.sidebarOpen && sidebarToggle}
-          {!s.sidebarOpen && logo}
-          {s.engineStage !== "ready" && (
-            <span className="titlebar-sub" data-tauri-drag-region>
-              {stageLabel[s.engineStage] ?? s.engineStage}
-            </span>
-          )}
-          {view && s.mainView === "sessions" && (
-            <span
-              className="titlebar-crumbs"
-              data-tauri-drag-region
-              title={view.summary.projectPath}
-            >
-              <FolderIcon />
-              <span className="crumb-project">{projectName}</span>
-              <span className="crumb-sep">/</span>
-              <span className="crumb-title">{view.summary.title}</span>
-              {crumbStatus && <span className="crumb-status">· {crumbStatus}</span>}
-            </span>
-          )}
-          {s.updateAvailable && (
-            <button
-              className="chip update"
-              title={
-                s.updateBusy
-                  ? "Downloading update…"
-                  : `Version ${s.updateAvailable.version} is available — click to install`
-              }
-              onClick={() => void installUpdate()}
-            >
-              {s.updateBusy ? "Updating…" : `Update to ${s.updateAvailable.version}`}
-            </button>
-          )}
-          <span className="spacer" data-tauri-drag-region />
-          {view && s.mainView === "sessions" && (
-            <span
-              className="chip"
-              title={view.summary.model ? `Model: ${view.summary.model}` : "OMP decides the model"}
-            >
-              {view.presetName ?? modelBasename(view.summary.model)}
-              {view.summary.thinkingLevel && (
-                <span className="chip-effort"> · {view.summary.thinkingLevel}</span>
-              )}
-            </span>
-          )}
-          {view && s.mainView === "sessions" && enabledAdvisors.length > 0 && (
-            <span
-              className="chip chip-advisors"
-              title={enabledAdvisors
-                .map((a) => {
-                  const st = view.advisorStates[a.id];
-                  return `${a.name}${st ? ` — ${st}` : ""}`;
-                })
-                .join("\n")}
-            >
-              {enabledAdvisors.length} advisor{enabledAdvisors.length > 1 ? "s" : ""}
-            </span>
-          )}
-          {view?.context && (
-            <span
-              className="chip"
-              title={`${view.context.usedTokens} / ${view.context.maxTokens} tokens in the model's context window`}
-            >
-              <span className="ctx-label">Context </span>
-              <strong>{Math.round(view.context.fraction * 100)}%</strong>
-            </span>
-          )}
-          {view?.usage && (
-            <button
-              className="chip chip-btn chip-usage"
-              title="Cumulative session usage — open breakdown"
-              onClick={() => s.setInspectorTab("usage")}
-            >
-              Usage{" "}
-              <strong>
-                {fmtTokens(
-                  view.usage.total.inputTokens +
-                    view.usage.total.outputTokens +
-                    view.usage.total.cacheReadTokens +
-                    view.usage.total.cacheWriteTokens,
-                )}
-              </strong>
-            </button>
-          )}
-          {!showInspector && inspectorToggle}
-        </div>
-        {showInspector && (
-          <div className="titlebar-right" data-tauri-drag-region>
-            {inspectorToggle}
-          </div>
-        )}
-      </header>
-
       {s.sidebarOpen && (
         <Sidebar onResume={(d) => void resumeSession(d)} onFork={(id) => void forkSession(id)} />
       )}
 
       <main className="main">
+        <Header
+          view={view}
+          showInspector={showInspector}
+          previewOpen={previewShown}
+          onTogglePreview={togglePreview}
+        />
+        <EngineBanners />
         {sourceLoading && (
-          <div className="hint source-loading" role="status">
-            Opening historical source…
+          <div className="source-loading" role="status">
+            <OrbitMark size={15} spinning /> Opening saved conversation…
           </div>
         )}
-        {/* Dead sign-in banner: the engine refuses sessions on these
-            providers (auth gate) — say why and route to the fix. */}
-        {s.mainView !== "settings" &&
-          (() => {
-            const dead = s.providers.filter((p) => !p.authenticated && p.disabledCause);
-            if (dead.length === 0) return null;
-            return (
-              <div className="banner banner-auth">
-                <strong>
-                  {dead.map((p) => p.name).join(", ")} sign-in expired — sessions blocked.
-                </strong>
-                <div style={{ marginTop: 4 }}>
-                  Requests through an expired sign-in can be silently billed to your API credits
-                  instead of your subscription, so the engine refuses them until you reconnect.
-                </div>
-                <button
-                  className="btn"
-                  style={{ marginTop: 8 }}
-                  onClick={() => s.setMainView("settings")}
-                >
-                  Reconnect in Settings
-                </button>
-              </div>
-            );
-          })()}
+
         {s.mainView === "usage" ? (
           <UsageCenter />
         ) : s.mainView === "inbox" ? (
@@ -1026,120 +855,78 @@ export function App(): JSX.Element {
             restoreCount={recoverable.size}
           />
         ) : (
-          <>
-            {s.engineStage === "offline" && (
-              <div className="banner" style={{ margin: 12 }}>
-                <strong>The OMP engine is not running.</strong>
-                <div style={{ marginTop: 4 }}>
-                  {s.engineError?.message ?? "It exited unexpectedly."}
-                  {s.engineError?.detail && (
-                    <details style={{ marginTop: 6 }}>
-                      <summary className="hint">Details</summary>
-                      <pre className="tool-output" style={{ marginTop: 6 }}>
-                        {s.engineError.detail}
-                      </pre>
-                    </details>
-                  )}
-                </div>
-                <button
-                  className="btn"
-                  style={{ marginTop: 8 }}
-                  onClick={() => void engine.restart()}
-                >
-                  Restart engine
-                </button>
-              </div>
-            )}
-
-            {s.engineError && s.engineStage !== "offline" && (
-              <div className="banner" style={{ margin: "8px 12px 0" }}>
-                {s.engineError.message}
-                <button
-                  className="btn btn-ghost"
-                  style={{ marginLeft: 8 }}
-                  onClick={() => s.setEngineError(undefined)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {view ? (
-              <div className="session-split">
-                <div className="session-col">
-                  {view.interrupted && view.summary.ompSessionPath && (
-                    <div className="banner" style={{ margin: "10px 12px 0" }}>
-                      This session was interrupted.
-                      <button
-                        className="btn"
-                        style={{ marginLeft: 8 }}
-                        onClick={() => void resumeView(view).catch((e) => s.setEngineError(e))}
-                      >
-                        Resume Session
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Keyed by session: scroll pin, render window, and find state
-                    are per-conversation. Without the key one shared instance
-                    carried another session's scroll offset (and unpinned
-                    state) across a switch, landing mid-history. */}
-                  <Transcript
-                    key={view.summary.sessionId}
-                    items={view.transcript}
-                    sessionId={view.summary.sessionId}
-                  />
-
-                  {view.pendingInteractions > 0 && <PendingBar view={view} />}
-
-                  {/* The plan docks on the composer, a tab growing out of its top. */}
-                  <div className="composer-zone">
-                    {view.todoPhases && <TodoStrip phases={view.todoPhases} />}
-                    <Composer
+          <div className="main-stage">
+            {/* Settings lies over the page instead of replacing it, so closing it
+                lands on the same scroll position and the same half-typed task. */}
+            <div className="main-page" inert={inSettings}>
+              {view ? (
+                <div className="session-split">
+                  <div className="session-col">
+                    {/* Keyed by session: scroll pin, render window, and find state
+                  are per-conversation. Without the key one shared instance
+                  carried another session's scroll offset (and unpinned
+                  state) across a switch, landing mid-history. */}
+                    <Transcript
+                      key={view.summary.sessionId}
+                      items={view.transcript}
                       sessionId={view.summary.sessionId}
-                      runState={view.summary.runState}
-                      onSend={send}
-                      onAbort={abort}
-                      disabled={
-                        s.engineStage !== "ready" ||
-                        creating ||
-                        (Boolean(view.interrupted) && !view.summary.ompSessionPath)
-                      }
                     />
+
+                    {/* Everything waiting on the user, and the plan, dock on the
+                  composer: one place to look, next to where they type. */}
+                    <div className="composer-zone">
+                      {view.interrupted && view.summary.ompSessionPath && (
+                        <div className="dock dock-notice">
+                          <StoppedIcon size={15} />
+                          <span>This session was interrupted. Its transcript is safe.</span>
+                          <span className="spacer" />
+                          <button
+                            type="button"
+                            className="btn small"
+                            onClick={() => void resumeView(view).catch((e) => s.setEngineError(e))}
+                          >
+                            Resume session
+                          </button>
+                        </div>
+                      )}
+                      {view.pendingInteractions > 0 && <PendingBar view={view} />}
+                      {view.todoPhases && <TodoStrip phases={view.todoPhases} />}
+                      {view.jobs && view.jobs.length > 0 && (
+                        // Keyed: two sessions can each run a job of the same name.
+                        <JobsDock
+                          key={view.summary.sessionId}
+                          jobs={view.jobs}
+                          sessionId={view.summary.sessionId}
+                        />
+                      )}
+                      <Composer
+                        sessionId={view.summary.sessionId}
+                        runState={view.summary.runState}
+                        onSend={send}
+                        onAbort={abort}
+                        disabled={
+                          s.engineStage !== "ready" ||
+                          creating ||
+                          (Boolean(view.interrupted) && !view.summary.ompSessionPath)
+                        }
+                      />
+                    </div>
                   </div>
 
-                  {view.previewUrl && !previewOpen[view.summary.sessionId] && (
-                    <button
-                      className="btn preview-chip"
-                      title={view.previewUrl}
-                      onClick={() =>
-                        setPreviewOpen((p) => ({ ...p, [view.summary.sessionId]: true }))
-                      }
-                    >
-                      Preview {new URL(view.previewUrl).host}
-                    </button>
+                  {previewShown && view.previewUrl && (
+                    <PreviewPanel url={view.previewUrl} onClose={togglePreview} />
                   )}
                 </div>
-
-                {view.previewUrl && previewOpen[view.summary.sessionId] && (
-                  <PreviewPanel
-                    url={view.previewUrl}
-                    onClose={() =>
-                      setPreviewOpen((p) => ({ ...p, [view.summary.sessionId]: false }))
-                    }
-                  />
-                )}
-              </div>
-            ) : (
-              <Home
-                busy={creating}
-                disabled={s.engineStage === "offline"}
-                onLaunch={(config, msg, preset, attachments) =>
-                  void launchWithPrompt(config, msg, preset, attachments)
-                }
-              />
-            )}
-          </>
+              ) : (
+                <Home
+                  busy={creating}
+                  disabled={s.engineStage === "offline"}
+                  onLaunch={launchWithPrompt}
+                />
+              )}
+            </div>
+            {inSettings && <Settings onClose={() => s.setMainView("sessions")} />}
+          </div>
         )}
       </main>
 
@@ -1152,8 +939,6 @@ export function App(): JSX.Element {
           onOpenConversation={openSourceConversation}
         />
       )}
-
-      {s.mainView === "settings" && <Settings onClose={() => s.setMainView("sessions")} />}
 
       {s.renameTarget && (
         <PromptDialog
@@ -1211,6 +996,7 @@ export function App(): JSX.Element {
       )}
 
       {!s.prefs.setupComplete && <Onboarding />}
+      <TooltipLayer />
     </div>
   );
 }

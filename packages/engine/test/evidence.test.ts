@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { BashToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/bash";
 import type { ToolCompleted } from "@orchestrator/protocol";
 import { EvidenceTracker } from "../src/worker/evidence";
 
@@ -340,7 +341,7 @@ describe("observed verification evidence", () => {
       requestId,
     );
     const update = tracker.observe(
-      { type: "tool.update", sessionId, callId: "fast", outputDelta: "observed output" },
+      { type: "tool.update", sessionId, callId: "fast", output: "observed output" },
       requestId,
     );
     const end = tracker.observe(
@@ -389,5 +390,137 @@ describe("observed verification evidence", () => {
     expect(records.map((record) => record.status)).toEqual(["passed", "passed"]);
     expect(records.map((record) => record.stale)).toEqual([true, true]);
     expect(records.map((record) => record.revision)).toEqual([undefined, undefined]);
+  });
+
+  // Shapes from OMP 19.8.14 tools/details/bash.ts, held to its own type.
+  const finished = { timeoutSeconds: 60, wallTimeMs: 12 } satisfies BashToolDetails;
+  const child = {
+    id: "bun-test",
+    token: 1,
+    label: "bun test",
+    pid: 4242,
+    observeOnly: true,
+    streams: true,
+  } satisfies NonNullable<BashToolDetails["backgroundJobs"]>[number];
+
+  test.each<{ name: string; details: BashToolDetails; ok?: boolean; status: string }>([
+    {
+      name: "a check left running with &",
+      details: { ...finished, backgroundJobs: [child] },
+      status: "unknown",
+    },
+    {
+      name: "a command whose last output was lost",
+      details: { ...finished, outputIncomplete: true },
+      status: "unknown",
+    },
+    {
+      name: "a background command stopped before it finished",
+      ok: false,
+      details: { async: { state: "cancelled", jobId: "job", type: "bash" } },
+      status: "unknown",
+    },
+    {
+      name: "a command that failed and left a child running",
+      ok: false,
+      details: { ...finished, exitCode: 1, backgroundJobs: [child] },
+      status: "failed",
+    },
+  ])("$name is not a pass", async ({ details, ok = true, status }) => {
+    const { tracker } = workspace();
+    const [record] = await command(tracker, {
+      ok,
+      ompResult: { content: [], details: { ...details } },
+    });
+    expect(record?.status).toBe(status as never);
+  });
+
+  test("a run that only used the agent's own tools is not a check", async () => {
+    const dispatch = { tool: "read", mode: "execute", exitCode: 0, tier: "read" } as const;
+    const { tracker } = workspace();
+    const quiet: BashToolDetails = { ...finished, access: "read", toolCommands: [dispatch] };
+    expect(
+      await command(tracker, { ompResult: { content: [], details: { ...quiet } } }),
+    ).toHaveLength(0);
+    // A program ran as well, so the run may have been a check.
+    const mixed: BashToolDetails = { ...finished, access: "execute", toolCommands: [dispatch] };
+    const [record] = await command(tracker, { ompResult: { content: [], details: { ...mixed } } });
+    expect(record?.status).toBe("passed");
+  });
+
+  test("a command that moved to the background is judged by its later result", async () => {
+    const { tracker } = workspace();
+    const running: BashToolDetails = {
+      timeoutSeconds: 600,
+      async: { state: "running", jobId: "job", type: "bash" },
+    };
+    const [first] = await command(tracker, {
+      background: true,
+      ompResult: { content: [], details: { ...running } },
+    });
+    expect(first?.status).toBe("unknown");
+
+    // Other tools run meanwhile without touching the workspace, and the next
+    // request may already be active when the command exits.
+    for (const type of ["tool.start", "tool.end"] as const) {
+      await tracker.observe(
+        type === "tool.start"
+          ? { type, sessionId, callId: "wait", toolName: "wait", args: {} }
+          : { type, sessionId, callId: "wait", ok: true },
+        requestId,
+      );
+    }
+    await tracker.observe(
+      { type: "tool.update", sessionId, callId: "command", output: "1 pass" },
+      "request-b",
+    );
+    const settled: BashToolDetails = {
+      timeoutSeconds: 600,
+      wallTimeMs: 90_000,
+      async: { state: "completed", jobId: "job", type: "bash" },
+    };
+    await tracker.observe(
+      {
+        type: "tool.end",
+        sessionId,
+        callId: "command",
+        ok: true,
+        detail: { kind: "bash", command: "check" },
+        ompResult: { content: [], details: { ...settled } },
+      },
+      "request-b",
+    );
+    expect(await tracker.refresh("request-b")).toHaveLength(0);
+    const records = await tracker.refresh(requestId);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      status: "passed",
+      exitCode: 0,
+      output: "1 pass",
+      stale: false,
+      startedAt: first?.startedAt as string,
+    });
+  });
+
+  test("streamed output is a snapshot that replaces what came before", async () => {
+    const { tracker } = workspace();
+    await tracker.observe(
+      {
+        type: "tool.start",
+        sessionId,
+        callId: "command",
+        toolName: "bash",
+        args: { command: "check" },
+      },
+      requestId,
+    );
+    for (const output of ["one", "one\ntwo"])
+      await tracker.observe(
+        { type: "tool.update", sessionId, callId: "command", output },
+        requestId,
+      );
+    await tracker.observe({ type: "tool.end", sessionId, callId: "command", ok: true }, requestId);
+    const [record] = await tracker.refresh(requestId);
+    expect(record?.output).toBe("one\ntwo");
   });
 });

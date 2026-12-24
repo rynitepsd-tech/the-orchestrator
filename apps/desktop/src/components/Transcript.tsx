@@ -8,18 +8,50 @@
  * pretends to be the runtime.
  */
 
-import type { TaskSnapshot, ToolDetail } from "@orchestrator/protocol";
+import type { TaskSnapshot } from "@orchestrator/protocol";
 import { isActiveRunState } from "@orchestrator/protocol";
 import { ask } from "@tauri-apps/plugin-dialog";
 import type { JSX } from "react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { engine } from "../engine-client";
+import { composing } from "../lib/keys";
 import { basename } from "../lib/prefs";
 import type { TranscriptItem } from "../store";
 import { fmtCount, fmtDuration, fmtTokens, taskPhaseLabel, useStore } from "../store";
-import type { OmpToolViewData, OmpToolViewElement } from "../types/omp-tool-view";
+import { AttachmentChips } from "./AttachmentChips";
 import { EvidenceList } from "./EvidenceList";
+import {
+  AlertIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  DiffIcon,
+  FailIcon,
+  InfoIcon,
+  ReviewedIcon,
+  SearchIcon,
+  ShieldAskIcon,
+  SparklesIcon,
+  StoppedIcon,
+  UndoIcon,
+  UsersIcon,
+} from "./icons";
 import { Markdown } from "./Markdown";
+import {
+  DiffStat,
+  ToolCard,
+  ToolIcon,
+  type ToolItem,
+  toolCategory,
+  toolChanges,
+  toolTitle,
+} from "./ToolCard";
+import { CopyButton } from "./ui/CopyButton";
+import { OrbitMark } from "./ui/marks";
+import { RelativeTime } from "./ui/RelativeTime";
 
 /**
  * Rewind the conversation to before a user message (OMP tree navigation).
@@ -50,13 +82,19 @@ async function rewindTo(
       point = matches.length === 1 ? matches[0] : undefined;
     }
     if (!point) {
-      throw new Error("Couldn't match this message to a rewind point — try an adjacent one.");
+      throw new Error(
+        "This message could not be matched to a rewind point. Try the one before or after it.",
+      );
     }
     const res = await engine.request("session.rewind", { sessionId, entryId: point.entryId });
     if (res.cancelled) return;
     const t = await engine.request("session.transcript", { sessionId });
     st.hydrateTranscript(sessionId, t.events);
-    st.setComposerPrefill({ sessionId, text: res.editorText ?? item.text });
+    st.setComposerPrefill({
+      sessionId,
+      text: res.editorText ?? item.text,
+      attachments: res.attachments,
+    });
   } catch (e) {
     st.setEngineError(e as never);
   }
@@ -123,6 +161,8 @@ export function Transcript({
     [visible, tasks, active, items],
   );
 
+  const status = useMemo(() => liveStatus(items, tasks ?? {}, active), [items, tasks, active]);
+
   // Depends on the render input (nodes, not items): regrouping can change
   // layout without an item append — e.g. the live segment condensing when
   // runState settles — and the scroll correction must run for those too.
@@ -141,7 +181,7 @@ export function Transcript({
     const box = (row.firstElementChild ?? row).getBoundingClientRect();
     const delta = box.top - el.getBoundingClientRect().top - a.top;
     if (delta !== 0) el.scrollTop += delta;
-  }, [nodes]);
+  }, [nodes, status]);
 
   const captureAnchor = () => {
     const el = ref.current;
@@ -276,11 +316,13 @@ export function Transcript({
   return (
     <div className="transcript-wrap">
       {findOpen && (
-        <div className="find-bar">
+        <search className="find-bar">
+          <SearchIcon size={14} />
           <input
             ref={findRef}
-            className="input find-input"
-            placeholder="Find in transcript…"
+            className="find-input"
+            placeholder="Find in transcript"
+            aria-label="Find in transcript"
             value={findQuery}
             autoFocus
             onChange={(e) => {
@@ -288,41 +330,60 @@ export function Transcript({
               setFindCur(0);
             }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (composing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (findCur === 0 && findMatches.length) jumpTo(0);
                 findStep(e.shiftKey ? -1 : 1);
               } else if (e.key === "Escape") {
                 e.preventDefault();
+                e.stopPropagation();
                 setFindOpen(false);
               }
             }}
           />
-          <span className="hint find-count">
+          <span className="find-count" role="status">
             {findQuery.trim()
-              ? `${findMatches.length ? findCur + 1 : 0} / ${findMatches.length}`
+              ? findMatches.length
+                ? `${findCur + 1} of ${findMatches.length}`
+                : "No matches"
               : ""}
           </span>
-          <button className="btn btn-ghost" onClick={() => findStep(-1)} title="Previous (⇧Enter)">
-            ↑
+          <button
+            type="button"
+            className="icon-btn small"
+            onClick={() => findStep(-1)}
+            title="Previous match (⇧↩)"
+          >
+            <ArrowUpIcon size={14} />
           </button>
-          <button className="btn btn-ghost" onClick={() => findStep(1)} title="Next (Enter)">
-            ↓
+          <button
+            type="button"
+            className="icon-btn small"
+            onClick={() => findStep(1)}
+            title="Next match (↩)"
+          >
+            <ArrowDownIcon size={14} />
           </button>
-          <button className="btn btn-ghost" onClick={() => setFindOpen(false)} title="Close (Esc)">
-            ✕
+          <button
+            type="button"
+            className="icon-btn small"
+            onClick={() => setFindOpen(false)}
+            title="Close (Esc)"
+          >
+            <CloseIcon size={14} />
           </button>
-        </div>
+        </search>
       )}
       <div className="transcript" ref={ref} onScroll={onScroll}>
         {/* .stream is the measure: centred column with side padding, so text
             never runs wall to wall. */}
         <div className="stream">
           {hidden > 0 && (
-            <div className="hint center">
+            <div className="earlier">
               <button
-                className="btn btn-ghost"
+                type="button"
+                className="btn small btn-ghost"
                 onClick={() => {
                   // The layout effect's anchor restore keeps the viewport on
                   // the first previously-visible row after the rows mount.
@@ -341,7 +402,6 @@ export function Transcript({
               <div key={n.item.id} className="titem" data-tid={n.item.id}>
                 <Item
                   item={n.item}
-                  sessionId={sessionId}
                   projectPath={projectPath}
                   onRewind={
                     canRewind && n.item.kind === "user"
@@ -360,15 +420,11 @@ export function Transcript({
                 />
               </div>
             ) : n.kind === "status" ? (
-              <div key={`status-${n.task.requestId}`} className="turn-done" role="status">
-                <span>{taskStatus(n.task)}</span>
-                {n.task.reviewDetail && <span className="hint">{n.task.reviewDetail}</span>}
-              </div>
+              <TaskStatusRow key={`status-${n.task.requestId}`} task={n.task} />
             ) : (
               <div key={n.key} className="titem" data-tid={n.key}>
                 <WorkGroup
                   items={n.items}
-                  sessionId={sessionId}
                   live={n.live}
                   durationMs={n.durationMs}
                   projectPath={projectPath}
@@ -377,11 +433,18 @@ export function Transcript({
               </div>
             ),
           )}
+          {status && (
+            <div className="turn-status" role="status">
+              <OrbitMark size={16} spinning />
+              <span className="shimmer">{status}</span>
+            </div>
+          )}
         </div>
       </div>
       {!atBottom && (
         <button
-          className="btn jump-latest"
+          type="button"
+          className="jump-latest"
           onClick={() => {
             const el = ref.current;
             if (el) {
@@ -391,7 +454,7 @@ export function Transcript({
             }
           }}
         >
-          Jump to latest ↓
+          <ArrowDownIcon size={13} /> Jump to latest
         </button>
       )}
     </div>
@@ -401,7 +464,13 @@ export function Transcript({
 // Task snapshots alone authorize publication. Run-end markers, user steers,
 // report length, and advisor placement never select or promote an answer.
 
-type EditedFile = { path: string; additions: number; deletions: number; created?: boolean };
+type EditedFile = {
+  path: string;
+  additions: number;
+  deletions: number;
+  created?: boolean;
+  deleted?: boolean;
+};
 
 type RenderNode =
   | { kind: "plain"; item: TranscriptItem }
@@ -412,12 +481,57 @@ type RenderNode =
 function taskStatus(task: TaskSnapshot): string {
   switch (task.phase) {
     case "complete":
-      return task.answer ? "Answer published" : "Complete · no published answer";
+      if (task.answer) return "Answer published";
+      // A command such as /compact is not a question, so no answer is missing.
+      return task.prompt.startsWith("/") ? "Done" : "Finished without an answer";
     case "blocked":
-      return "Blocked · no published answer";
+      return "Blocked before an answer was published";
     default:
       return taskPhaseLabel(task.phase);
   }
+}
+
+const WORKING_PHASES = new Set(["working", "reviewing", "revising", "finalizing"]);
+
+const isWorking = (task: TaskSnapshot): boolean => !task.answer && WORKING_PHASES.has(task.phase);
+
+/**
+ * The one "still going" line, always last in the transcript, where the next
+ * thing will appear. Nothing while a request is open: then the agent is
+ * waiting, and the request says so itself.
+ */
+function liveStatus(
+  items: TranscriptItem[],
+  tasks: Record<string, TaskSnapshot>,
+  active: boolean,
+): string | undefined {
+  const working = Object.values(tasks).filter(isWorking).at(-1);
+  if (!active && !working) return undefined;
+  if (
+    items.some((i) => (i.kind === "approval" || i.kind === "interaction") && i.state === "pending")
+  )
+    return undefined;
+  if (working && working.phase !== "working") return taskPhaseLabel(working.phase);
+  return liveLabel(items);
+}
+
+/** How a request ended when it ended without a published answer. */
+function TaskStatusRow({ task }: { task: TaskSnapshot }): JSX.Element {
+  const Glyph =
+    task.phase === "error"
+      ? FailIcon
+      : task.phase === "interrupted"
+        ? StoppedIcon
+        : task.phase === "blocked"
+          ? AlertIcon
+          : InfoIcon;
+  return (
+    <div className={`turn-status ${task.phase}`} role="status">
+      <Glyph size={15} />
+      <span>{taskStatus(task)}</span>
+      {task.reviewDetail && <span className="hint">{task.reviewDetail}</span>}
+    </div>
+  );
 }
 
 /** Files the segment's successful edit/write tool calls touched, deduped. */
@@ -425,19 +539,21 @@ function editedFiles(items: TranscriptItem[]): EditedFile[] {
   const map = new Map<string, EditedFile>();
   for (const it of items) {
     if (it.kind !== "tool" || it.state !== "ok") continue;
-    const d = it.detail;
-    if (!d || (d.kind !== "edit" && d.kind !== "write")) continue;
-    if (typeof d.path !== "string" || !d.path.trim() || /\p{Cc}/u.test(d.path)) continue;
-    const f = map.get(d.path) ?? { path: d.path, additions: 0, deletions: 0 };
-    if (d.kind === "edit") {
-      f.additions += d.additions;
-      f.deletions += d.deletions;
-    } else if (d.created) {
-      f.created = true;
+    for (const c of toolChanges(it.detail)) {
+      if (typeof c.path !== "string" || !c.path.trim() || /\p{Cc}/u.test(c.path)) continue;
+      const path = c.movedTo ?? c.path;
+      const f = map.get(c.path) ?? { path, additions: 0, deletions: 0 };
+      if (path !== c.path) map.delete(c.path);
+      f.path = path;
+      f.additions += c.additions;
+      f.deletions += c.deletions;
+      if (c.op === "create") f.created = true;
+      f.deleted = c.op === "delete";
+      map.set(path, f);
     }
-    map.set(d.path, f);
   }
-  return [...map.values()];
+  // Made and removed again within the turn: nothing of it is left to show.
+  return [...map.values()].filter((f) => !(f.created && f.deleted));
 }
 
 function toNodes(
@@ -467,16 +583,14 @@ function toNodes(
   const flush = () => {
     if (!bucket.length) return;
     const task = bucketRequest ? tasks[bucketRequest] : undefined;
-    const live = task
-      ? !task.answer && ["working", "reviewing", "revising", "finalizing"].includes(task.phase)
-      : sessionActive;
+    const live = task ? isWorking(task) : sessionActive;
     nodes.push({ kind: "work", key: `wg-${bucket[0].id}`, items: bucket, live });
     bucket = [];
   };
   const emitTask = (task: TaskSnapshot) => {
     if (task.answer) {
       nodes.push({ kind: "result", task, files: editedFiles(taskItems.get(task.requestId) ?? []) });
-    } else {
+    } else if (!isWorking(task)) {
       nodes.push({ kind: "status", task });
     }
   };
@@ -509,6 +623,21 @@ function toNodes(
     }
   });
   flush();
+  // "Worked for" is the request's wall time, which one group can only claim
+  // when it holds all of the request's work; split groups sum their own tools.
+  const groups = new Map<string, Array<Extract<RenderNode, { kind: "work" }>>>();
+  for (const n of nodes) {
+    const requestId = n.kind === "work" ? n.items[0].userTurnId : undefined;
+    if (n.kind === "work" && requestId)
+      groups.set(requestId, [...(groups.get(requestId) ?? []), n]);
+  }
+  for (const [requestId, list] of groups) {
+    const task = tasks[requestId];
+    const ms = task?.completedAt
+      ? Date.parse(task.completedAt) - Date.parse(task.startedAt)
+      : Number.NaN;
+    if (list.length === 1 && ms > 0) list[0].durationMs = ms;
+  }
   // A persisted task can precede its first message or have no model output.
   // Do not reintroduce tasks whose messages are outside the render window.
   const represented = new Set(
@@ -524,13 +653,11 @@ function toNodes(
 // Work-group body: Fable-style timeline
 //
 // Inside an expanded work group, consecutive tool calls fold into one compact
-// row — "Ran 6 commands, read 2 files, edited store.ts +12 -1" — expandable
+// row, "Ran 6 commands, read 2 files, edited store.ts", expandable
 // to the individual cards. Narration, thinking, subagents, and everything
 // else render between those rows, so the timeline reads as prose punctuated
 // by activity summaries instead of a wall of tool cards.
 // ---------------------------------------------------------------------------
-
-type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 
 type BodyNode =
   | { kind: "item"; item: TranscriptItem }
@@ -556,39 +683,44 @@ function toBodyNodes(items: TranscriptItem[]): BodyNode[] {
   return nodes;
 }
 
-/** "Ran 6 commands, read 2 files, edited store.ts +12 -1" */
+/** Everyday words for the tools a run most often names. */
+const TOOL_PHRASES: Record<string, string> = {
+  ask: "asked a question",
+  browser: "used the browser",
+  eval: "ran code",
+  submit_answer: "wrote the answer",
+  task: "started an agent",
+  todo: "updated the plan",
+  web_search: "searched the web",
+};
+
+/** "Ran 6 commands, read 2 files, edited store.ts" */
 function toolRunSummary(tools: ToolItem[]): string {
-  type Cat = "cmd" | "read" | "edit" | "search" | "other";
-  const catOf = (t: ToolItem): Cat => {
-    const k = t.detail?.kind;
-    if (k === "bash" || t.name === "bash") return "cmd";
-    if (k === "read" || t.name === "read") return "read";
-    if (k === "edit" || k === "write" || ["edit", "ast_edit", "write"].includes(t.name))
-      return "edit";
-    if (k === "search" || ["grep", "ast_grep", "glob", "search"].includes(t.name)) return "search";
-    return "other";
-  };
+  type Cat = ReturnType<typeof toolCategory>;
   const order: Cat[] = [];
   const n: Record<Cat, number> = { cmd: 0, read: 0, edit: 0, search: 0, other: 0 };
   const readPaths = new Set<string>();
   const editPaths = new Set<string>();
   const otherLabels = new Set<string>();
-  let additions = 0;
-  let deletions = 0;
+  const otherNames = new Set<string>();
   let query: string | undefined;
+  let failedEdits = 0;
   for (const t of tools) {
-    const c = catOf(t);
+    const c = toolCategory(t);
     if (!order.includes(c)) order.push(c);
     n[c]++;
     const d = t.detail;
     if (c === "read" && d?.kind === "read") readPaths.add(d.path);
-    if (c === "edit" && (d?.kind === "edit" || d?.kind === "write")) editPaths.add(d.path);
-    if (c === "edit" && d?.kind === "edit") {
-      additions += d.additions;
-      deletions += d.deletions;
+    if (c === "edit") {
+      // A refused edit changed nothing, so it is only worth naming if none landed.
+      if (t.state === "error") failedEdits++;
+      else for (const f of toolChanges(d)) editPaths.add(f.movedTo ?? f.path);
     }
     if (c === "search" && d?.kind === "search") query = d.query;
-    if (c === "other") otherLabels.add(toolTitle(t.name).label);
+    if (c === "other") {
+      otherLabels.add(toolTitle(t.name).label);
+      otherNames.add(t.name);
+    }
   }
   const parts = order.map((c) => {
     switch (c) {
@@ -601,25 +733,27 @@ function toolRunSummary(tools: ToolItem[]): string {
           : `read ${files} files`;
       }
       case "edit": {
-        const files = editPaths.size || n.edit;
-        const what =
-          files === 1
-            ? `edited ${editPaths.size === 1 ? basename([...editPaths][0]) : "a file"}`
-            : `edited ${files} files`;
-        return additions > 0 || deletions > 0 ? `${what} +${additions} -${deletions}` : what;
+        if (failedEdits === n.edit) return n.edit === 1 ? "tried an edit" : `tried ${n.edit} edits`;
+        const files = editPaths.size || n.edit - failedEdits;
+        return files === 1
+          ? `edited ${editPaths.size === 1 ? basename([...editPaths][0]) : "a file"}`
+          : `edited ${files} files`;
       }
       case "search":
         return n.search === 1
           ? query
-            ? `searched "${query.length > 30 ? `${query.slice(0, 30)}…` : query}"`
+            ? `searched “${query.length > 30 ? `${query.slice(0, 30)}…` : query}”`
             : "ran a search"
           : `ran ${n.search} searches`;
-      default:
+      default: {
+        const phrase = otherNames.size === 1 ? TOOL_PHRASES[[...otherNames][0]] : undefined;
+        if (phrase) return n.other === 1 ? phrase : `${phrase} ×${n.other}`;
         return n.other === 1
           ? `used ${[...otherLabels][0]}`
           : otherLabels.size === 1
             ? `used ${[...otherLabels][0]} ×${n.other}`
             : `made ${n.other} tool calls`;
+      }
     }
   });
   const s = parts.join(", ");
@@ -628,12 +762,10 @@ function toolRunSummary(tools: ToolItem[]): string {
 
 function ToolRunRow({
   tools,
-  sessionId,
   projectPath,
   revealedId,
 }: {
   tools: ToolItem[];
-  sessionId: string;
   projectPath?: string;
   revealedId?: string;
 }): JSX.Element {
@@ -643,21 +775,41 @@ function ToolRunRow({
     if (revealing) setOpen(true);
   }, [revealedId, revealing]);
   const expanded = open;
-  const running = tools.some((t) => t.state === "running");
+  const running = tools.find((t) => t.state === "running");
   const failed = tools.filter((t) => t.state === "error").length;
+  const edits = tools
+    .flatMap((t) => toolChanges(t.detail))
+    .filter((c) => c.additions > 0 || c.deletions > 0);
+  const background = tools.some((t) => t.background);
   return (
     <div className={`tool-run${expanded ? " open" : ""}`}>
-      <button className="tool-run-head" onClick={() => setOpen((v) => !v)} aria-expanded={expanded}>
-        <span className="tool-chevron">{expanded ? "▾" : "▸"}</span>
+      <button
+        type="button"
+        className="tool-run-head"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={expanded}
+      >
+        {running ? <OrbitMark size={14} spinning /> : <ToolIcon tool={tools[0]} />}
         <span className="tool-run-summary">{toolRunSummary(tools)}</span>
-        {running && <span className="hint">running…</span>}
-        {failed > 0 && <span className="chip warn-chip">{failed} failed</span>}
+        <span className="tool-meta">
+          {edits.length > 0 && (
+            <DiffStat
+              additions={edits.reduce((n, d) => n + d.additions, 0)}
+              deletions={edits.reduce((n, d) => n + d.deletions, 0)}
+            />
+          )}
+          {background && <span>In background</span>}
+          {failed > 0 && <span className="tool-exit">{failed} failed</span>}
+          <span className="disclosure">
+            <ChevronRightIcon size={13} />
+          </span>
+        </span>
       </button>
       {expanded && (
         <div className="tool-run-body">
           {tools.map((t) => (
             <div key={t.id} className="titem" data-tid={t.id}>
-              <Item item={t} sessionId={sessionId} projectPath={projectPath} />
+              <Item item={t} projectPath={projectPath} />
             </div>
           ))}
         </div>
@@ -666,34 +818,37 @@ function ToolRunRow({
   );
 }
 
+const LIVE_PHRASES: Record<ReturnType<typeof toolCategory>, (t: ToolItem) => string> = {
+  cmd: () => "Running a command",
+  read: () => "Reading",
+  edit: () => "Editing",
+  search: () => "Searching",
+  other: (t) => `Using ${toolTitle(t.name).label}`,
+};
+
 /** What the agent is doing right now, from the newest item of a live group. */
 function liveLabel(items: TranscriptItem[]): string {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "tool" && it.state === "running") {
-      const { label } = toolTitle(it.name);
-      return `Running ${label}`;
-    }
-    if (it.kind === "subagent" && it.state === "running") return "Running subagent";
-    if (it.kind === "assistant" && it.streaming) return it.text ? "Responding…" : "Thinking…";
+    if (it.kind === "tool" && it.state === "running") return LIVE_PHRASES[toolCategory(it)](it);
+    if (it.kind === "subagent" && it.state === "running") return "Waiting for an agent";
+    if (it.kind === "assistant" && it.streaming) return it.text ? "Writing" : "Thinking";
     // Anything settled below this point is done work, not current activity.
     if (it.kind === "tool" || it.kind === "subagent" || it.kind === "assistant") break;
   }
-  return "Working…";
+  return "Working";
 }
 
 function WorkGroup({
   items,
-  sessionId,
   live,
   durationMs,
   projectPath,
   revealedId,
 }: {
   items: TranscriptItem[];
-  sessionId: string;
   live: boolean;
-  /** Wall time of the finished turn, from its turn-end marker. */
+  /** Wall time of the finished request, when this group is all of its work. */
   durationMs?: number;
   projectPath?: string;
   revealedId?: string;
@@ -715,7 +870,9 @@ function WorkGroup({
     0,
   );
   const ms = durationMs ?? summed;
-  const label = live ? liveLabel(items) : ms >= 1000 ? `Worked for ${fmtDuration(ms)}` : "Worked";
+  const steps = `${fmtCount(items.length)} step${items.length === 1 ? "" : "s"}`;
+  const label = live ? `${steps} so far` : ms >= 1000 ? `Worked for ${fmtDuration(ms)}` : "Worked";
+  const notes = items.filter((i) => i.kind === "advisor").length;
   // A manually-collapsed live group still shows where the reasoning is going:
   // the tail of the newest thinking, clipped to its last few lines.
   let preview: string | undefined;
@@ -730,16 +887,22 @@ function WorkGroup({
   }
   return (
     <div className={`work-group${open ? " open" : ""}${live ? " live" : ""}`}>
-      <button className="work-head" onClick={() => setToggled(!open)} aria-expanded={open}>
-        <span className="tool-chevron">{open ? "▾" : "▸"}</span>
-        {live && <span className="work-live-dot" aria-hidden />}
+      <button
+        type="button"
+        className="work-head"
+        onClick={() => setToggled(!open)}
+        aria-expanded={open}
+      >
         <span>{label}</span>
-        <span className="hint">
-          {fmtCount(items.length)} step{items.length === 1 ? "" : "s"}
-          {(() => {
-            const notes = items.filter((i) => i.kind === "advisor").length;
-            return notes > 0 ? ` · ${notes} advisor note${notes === 1 ? "" : "s"}` : "";
-          })()}
+        {!live && <span className="work-steps">{steps}</span>}
+        {notes > 0 && (
+          <span className="work-notes">
+            <UsersIcon size={13} />
+            {notes} advisor note{notes === 1 ? "" : "s"}
+          </span>
+        )}
+        <span className="disclosure">
+          <ChevronRightIcon size={13} />
         </span>
       </button>
       {preview && (
@@ -754,13 +917,12 @@ function WorkGroup({
           {toBodyNodes(items).map((n) =>
             n.kind === "item" ? (
               <div key={n.item.id} className="titem" data-tid={n.item.id}>
-                <Item item={n.item} sessionId={sessionId} projectPath={projectPath} />
+                <Item item={n.item} projectPath={projectPath} />
               </div>
             ) : (
               <ToolRunRow
                 key={n.key}
                 tools={n.tools}
-                sessionId={sessionId}
                 projectPath={projectPath}
                 revealedId={revealedId}
               />
@@ -812,6 +974,12 @@ function StreamingMarkdown({
   );
 }
 
+const REVIEW_LABEL = {
+  passed: "Reviewed",
+  "not-required": "No review needed",
+  pending: "Review pending",
+} as const;
+
 function PublishedResult({
   task,
   files,
@@ -823,67 +991,66 @@ function PublishedResult({
   sessionId: string;
   projectPath?: string;
 }): JSX.Element | null {
-  const [copyError, setCopyError] = useState(false);
-  const [copied, setCopied] = useState(false);
   const answer = task.answer;
   if (!answer) return null;
+  const review = answer.reviewStatus as keyof typeof REVIEW_LABEL;
   return (
-    <div className="msg-assistant" data-answer-id={answer.id}>
+    <div className="answer" data-answer-id={answer.id}>
       <Markdown text={answer.text} projectPath={projectPath} />
-      <div className="answer-footer">
-        <span>
-          {answer.reviewStatus === "passed"
-            ? "Reviewed"
-            : answer.reviewStatus === "not-required"
-              ? "Review not required"
-              : answer.reviewStatus === "pending"
-                ? "Review pending"
-                : "Review incomplete"}
-        </span>
-        <TimeAgo iso={answer.at} />
-        <button
-          className="btn btn-ghost copy-answer"
-          title="Copy the published answer as markdown"
-          onClick={async () => {
-            setCopyError(false);
-            setCopied(false);
-            try {
-              await navigator.clipboard.writeText(answer.text);
-              setCopied(true);
-            } catch {
-              setCopyError(true);
-            }
-          }}
-        >
-          {copied ? "Copied" : "Copy answer"}
-        </button>
+      <div className="outcome">
+        {files.length > 0 && <FilesCard files={files} projectPath={projectPath} />}
+        {task.evidence.some((record) => record.requestId === task.requestId) && (
+          <EvidenceList sessionId={sessionId} requestId={task.requestId} evidence={task.evidence} />
+        )}
       </div>
-      {copyError && (
-        <span className="hint" role="alert">
-          Could not copy. Select the answer text to copy it.
+      <div className="answer-footer">
+        <span className={`review-state ${answer.reviewStatus}`} title={task.reviewDetail}>
+          {review === "passed" && <ReviewedIcon size={14} />}
+          {REVIEW_LABEL[review] ?? "Review incomplete"}
         </span>
-      )}
-      {files.length > 0 && <FilesRow files={files} projectPath={projectPath} />}
-      <EvidenceList sessionId={sessionId} requestId={task.requestId} evidence={task.evidence} />
+        <RelativeTime iso={answer.at} suffix />
+        <CopyButton text={answer.text} label="Copy answer as Markdown" />
+      </div>
     </div>
   );
 }
 
-/** Post-answer list of the files a finished turn edited, Codex-style. */
-function FilesRow({
+const FILES_SHOWN = 5;
+
+/** What the finished turn changed on disk. A row opens the file. */
+function FilesCard({
   files,
   projectPath,
 }: {
   files: EditedFile[];
   projectPath?: string;
 }): JSX.Element {
+  const [all, setAll] = useState(false);
+  const shown = all ? files : files.slice(0, FILES_SHOWN);
+  const additions = files.reduce((n, f) => n + f.additions, 0);
+  const deletions = files.reduce((n, f) => n + f.deletions, 0);
   return (
-    <details className="result-files">
-      <summary>
-        {files.length} {files.length === 1 ? "file changed" : "files changed"}
-      </summary>
-      <div className="files-row">
-        {files.map((f) => {
+    <section className="outcome-card" aria-label="Files changed">
+      <div className="outcome-head">
+        <DiffIcon size={15} />
+        <span className="outcome-title">
+          {files.length} file{files.length === 1 ? "" : "s"} changed
+        </span>
+        {(additions > 0 || deletions > 0) && (
+          <DiffStat additions={additions} deletions={deletions} />
+        )}
+        <span className="spacer" />
+        <button
+          type="button"
+          className="btn small btn-ghost"
+          title="Open the project's uncommitted changes"
+          onClick={() => useStore.getState().setInspectorTab("changes")}
+        >
+          View changes
+        </button>
+      </div>
+      <div className="files-list">
+        {shown.map((f) => {
           const rel =
             projectPath && f.path.startsWith(`${projectPath}/`)
               ? f.path.slice(projectPath.length + 1)
@@ -893,28 +1060,34 @@ function FilesRow({
             : projectPath
               ? `${projectPath}/${f.path}`
               : "";
+          const name = basename(rel);
           return (
             <button
               key={f.path}
               type="button"
-              className="file-chip"
-              title={`${f.path} — click to preview`}
-              disabled={!abs}
+              className="file-row"
+              title={`${rel}\nClick to preview`}
+              disabled={!abs || f.deleted}
               onClick={() => abs && useStore.getState().openFilePreview({ path: abs, projectPath })}
             >
-              <span className="file-chip-name mono">{rel}</span>
-              {f.created && <span className="hint">new</span>}
+              <span className="file-name">{name}</span>
+              <span className="file-dir truncate">{rel.slice(0, -name.length - 1)}</span>
+              <span className="spacer" />
+              {f.created && <span className="chip ok">New</span>}
+              {f.deleted && <span className="chip danger">Deleted</span>}
               {(f.additions > 0 || f.deletions > 0) && (
-                <span className="diffstat">
-                  <span className="add">+{f.additions}</span>{" "}
-                  <span className="del">-{f.deletions}</span>
-                </span>
+                <DiffStat additions={f.additions} deletions={f.deletions} />
               )}
             </button>
           );
         })}
       </div>
-    </details>
+      {files.length > FILES_SHOWN && (
+        <button type="button" className="outcome-more" onClick={() => setAll((v) => !v)}>
+          {all ? "Show fewer" : `Show ${files.length - FILES_SHOWN} more`}
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -924,54 +1097,48 @@ function FilesRow({
 
 const Item = memo(function Item({
   item,
-  sessionId,
   projectPath,
   onRewind,
 }: {
   item: TranscriptItem;
-  sessionId: string;
   projectPath?: string;
   onRewind?: () => void;
 }): JSX.Element | null {
   switch (item.kind) {
     case "user":
       return (
-        <>
-          <div className="msg-user">
+        <div className="msg-user-row">
+          {item.attachments && item.attachments.length > 0 && (
+            <AttachmentChips attachments={item.attachments} />
+          )}
+          {item.text && <div className="msg-user">{item.text}</div>}
+          <div className={`msg-user-meta${item.pickup === "unread" ? " waiting" : ""}`}>
+            {item.pickup && (
+              <span
+                className="msg-pickup"
+                title={
+                  item.pickup === "read"
+                    ? "The agent has picked this message up."
+                    : "Sent mid-turn. The agent picks this up at its next stopping point."
+                }
+              >
+                {item.pickup === "read" ? <CheckIcon size={12} /> : <span className="dot" />}
+                {item.pickup === "read" ? "Seen" : "Waiting to be seen"}
+              </span>
+            )}
             {onRewind && (
               <button
                 type="button"
-                className="rewind-btn"
-                title="Rewind the conversation to before this message (files are not changed)"
+                className="icon-btn small"
+                title="Rewind to before this message. Files are not changed."
                 onClick={onRewind}
               >
-                ↺
+                <UndoIcon size={14} />
               </button>
             )}
-            {item.attachments && item.attachments.length > 0 && (
-              <div className="attachment-row">
-                {item.attachments.map((a, i) => (
-                  <span key={i} className="chip attachment-chip" title={a.path}>
-                    {a.kind === "image" ? "🖼" : "📄"} {a.name}
-                  </span>
-                ))}
-              </div>
-            )}
-            {item.text}
+            {item.text && <CopyButton text={item.text} label="Copy message" />}
           </div>
-          {item.pickup && (
-            <div
-              className={`msg-pickup ${item.pickup}`}
-              title={
-                item.pickup === "read"
-                  ? "The agent has picked this message up."
-                  : "Sent mid-turn — the agent will pick this up at its next stopping point."
-              }
-            >
-              {item.pickup === "read" ? "✓ Read" : "Unread"}
-            </div>
-          )}
-        </>
+        </div>
       );
     case "assistant": {
       // Thinking is visible live while the model reasons, then tucks behind a
@@ -983,7 +1150,6 @@ const Item = memo(function Item({
           {item.thinking &&
             (thinkingLive ? (
               <div className="thinking-live">
-                <div className="thinking-live-label hint">Thinking…</div>
                 <div className="thinking-live-clip">
                   <div className="thinking-body">{item.thinking}</div>
                 </div>
@@ -993,7 +1159,16 @@ const Item = memo(function Item({
               // timeline shows where the reasoning went, not a wall of
               // identical "Thought process" rows.
               <details className="thinking">
-                <summary title="Thought process">{thinkingPreview(item.thinking)}</summary>
+                <summary title="Thought process">
+                  <SparklesIcon size={14} className="tool-icon" />
+                  <span className="truncate">{thinkingPreview(item.thinking)}</span>
+                  {item.thinkingMs !== undefined && item.thinkingMs >= 1000 && (
+                    <span className="thinking-time">{fmtDuration(item.thinkingMs)}</span>
+                  )}
+                  <span className="disclosure">
+                    <ChevronRightIcon size={13} />
+                  </span>
+                </summary>
                 <div className="thinking-body">{item.thinking}</div>
               </details>
             ))}
@@ -1018,14 +1193,17 @@ const Item = memo(function Item({
     case "subagent":
       return <SubagentCard item={item} />;
     case "approval":
-      return <ApprovalCard item={item} sessionId={sessionId} />;
+      return <ApprovalRow item={item} />;
     case "interaction":
-      return <InteractionCard item={item} sessionId={sessionId} />;
+      return <InteractionRow item={item} />;
     case "system":
       return item.tone === "info" ? (
-        <div className="hint center">{item.text}</div>
+        <div className="system-note">{item.text}</div>
       ) : (
-        <div className={`banner${item.tone === "warn" ? " warn" : ""}`}>{item.text}</div>
+        <div className={`banner${item.tone === "warn" ? " warn" : ""}`}>
+          <AlertIcon size={15} />
+          <div className="banner-body">{item.text}</div>
+        </div>
       );
     case "turn-end":
       return null;
@@ -1033,36 +1211,6 @@ const Item = memo(function Item({
       return null;
   }
 });
-
-/** "just now" → "3 min ago" → "2 hours ago" → "3 days ago". */
-function fmtAgo(iso: string, now: number): string {
-  const s = Math.max(0, Math.floor((now - Date.parse(iso)) / 1000));
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} min ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} hour${h === 1 ? "" : "s"} ago`;
-  const d = Math.floor(h / 24);
-  return `${d} day${d === 1 ? "" : "s"} ago`;
-}
-
-/**
- * Live relative timestamp. Ticks once a minute so "3 min ago" stays honest —
- * useful for judging whether the provider prompt cache is still warm.
- */
-function TimeAgo({ iso }: { iso: string }): JSX.Element {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <span className="turn-done-when" title={new Date(iso).toLocaleString()}>
-      {" "}
-      · {fmtAgo(iso, now)}
-    </span>
-  );
-}
 
 /** First meaningful line of a thought, clipped for use as a summary label. */
 function thinkingPreview(thinking: string): string {
@@ -1073,252 +1221,6 @@ function thinkingPreview(thinking: string): string {
       ?.trim() ?? "Thought process";
   return line.length > 110 ? `${line.slice(0, 110)}…` : line;
 }
-
-// ---- tools ----------------------------------------------------------------
-
-function argSummary(name: string, args: Record<string, unknown>, detail?: ToolDetail): string {
-  if (detail?.kind === "bash") return detail.command;
-  if (detail?.kind === "edit" || detail?.kind === "write" || detail?.kind === "read")
-    return detail.path;
-  if (detail?.kind === "search") return `"${detail.query}"`;
-  switch (name) {
-    case "bash":
-      return String(args.command ?? "");
-    case "read":
-    case "write":
-    case "edit":
-    case "ast_edit":
-      return String(args.path ?? args.file ?? "");
-    case "grep":
-    case "ast_grep":
-    case "glob":
-      return String(args.pattern ?? args.query ?? "");
-    default: {
-      const first = Object.values(args).find((v) => typeof v === "string");
-      return typeof first === "string" ? first.slice(0, 120) : "";
-    }
-  }
-}
-
-/** "server__tool" style MCP names render with explicit MCP identity. */
-function toolTitle(name: string): { label: string; mcp?: string } {
-  const m = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(name) ?? /^([^_]+)__(.+)$/.exec(name);
-  if (m) return { label: m[2], mcp: m[1] };
-  return { label: name };
-}
-
-/**
- * Tools with a NATIVE card here: file-link clicks, inline diffs, and the
- * compact one-line style. Everything else renders through OMP's own
- * <omp-tool-view> component — ~35 specialized renderers (todo, task, hub,
- * lsp, eval, browser, github, memory…) plus a decent generic card for
- * MCP/unknown tools, kept in sync with the OMP release automatically.
- */
-const NATIVE_TOOL_NAMES = new Set([
-  "bash",
-  "edit",
-  "ast_edit",
-  "write",
-  "read",
-  "grep",
-  "ast_grep",
-  "glob",
-  "search",
-]);
-
-function OmpToolCard({ item }: { item: Extract<TranscriptItem, { kind: "tool" }> }): JSX.Element {
-  const ref = useRef<OmpToolViewElement>(null);
-  const data = useMemo<OmpToolViewData>(
-    () => ({
-      name: item.name,
-      args: (item.args ?? {}) as Record<string, unknown>,
-      result: item.ompResult
-        ? {
-            // content must be an array — the renderer iterates it unguarded.
-            content: item.ompResult.content ?? [],
-            details: item.ompResult.details,
-            isError: item.ompResult.isError,
-          }
-        : undefined,
-      running: item.state === "running" || undefined,
-    }),
-    [item.name, item.args, item.ompResult, item.state],
-  );
-  // The element takes its payload via PROPERTY; attributes are not observed.
-  useEffect(() => {
-    if (ref.current) ref.current.data = data;
-  }, [data]);
-  return (
-    <div className="tool-omp">
-      <omp-tool-view ref={ref} />
-    </div>
-  );
-}
-
-const ToolCard = memo(function ToolCard({
-  item,
-  projectPath,
-}: {
-  item: Extract<TranscriptItem, { kind: "tool" }>;
-  projectPath?: string;
-}): JSX.Element {
-  const { label, mcp } = toolTitle(item.name);
-  const d = item.detail;
-  // Hooks live above the OMP-card early return: the return condition can flip
-  // mid-lifecycle (a running tool ending without an OMP payload), and a
-  // changed hook count between renders is a React crash.
-  const [openState, setOpen] = useState<boolean | null>(null);
-  // Rich rendering for the long tail — only when we have the raw payload
-  // (or the call is still running); old replays keep the text fallback.
-  if (!NATIVE_TOOL_NAMES.has(item.name) && (item.state === "running" || item.ompResult)) {
-    return <OmpToolCard item={item} />;
-  }
-  // File-flavoured tool calls get a clickable path, like Codex/Claude Code.
-  const clickPath =
-    d?.kind === "edit" || d?.kind === "write" || d?.kind === "read" ? d.path : undefined;
-  const openPath = () => {
-    if (!clickPath) return;
-    if (!clickPath.startsWith("/") && !projectPath) return;
-    const abs = clickPath.startsWith("/") ? clickPath : `${projectPath}/${clickPath}`;
-    useStore.getState().openFilePreview({ path: abs, projectPath });
-  };
-  // One quiet line per tool call; output/diff only on request. Errors
-  // auto-expand — those are the ones worth reading.
-  const hasBody = Boolean(
-    (d?.kind === "edit" && d.diff) || item.output || (item.error && item.state === "error"),
-  );
-  const open = openState ?? item.state === "error";
-  return (
-    <div className={`tool-card ${item.state}`}>
-      <div
-        className={`tool-head${hasBody ? " expandable" : ""}`}
-        onClick={hasBody ? () => setOpen((v) => !(v ?? item.state === "error")) : undefined}
-      >
-        {hasBody && <span className="tool-chevron">{open ? "▾" : "▸"}</span>}
-        {mcp && <span className="chip mcp-chip">MCP · {mcp}</span>}
-        <span className="tool-name">{label}</span>
-        {clickPath ? (
-          <button
-            type="button"
-            className="tool-arg mono file-ref"
-            title={`${argSummary(item.name, item.args, d)} — click to preview`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openPath();
-            }}
-          >
-            {argSummary(item.name, item.args, d)}
-          </button>
-        ) : (
-          <span className="tool-arg mono" title={argSummary(item.name, item.args, d)}>
-            {argSummary(item.name, item.args, d)}
-          </span>
-        )}
-        <span className="spacer" />
-        {item.state === "running" && <span className="hint">running…</span>}
-        {d?.kind === "edit" && (
-          <span className="diffstat">
-            <span className="add">+{d.additions}</span> <span className="del">-{d.deletions}</span>
-          </span>
-        )}
-        {d?.kind === "search" && <span className="hint">{fmtCount(d.matches)} matches</span>}
-        {d?.kind === "read" && d.lines > 0 && (
-          <span className="hint">{fmtCount(d.lines)} lines</span>
-        )}
-        {d?.kind === "bash" && typeof d.exitCode === "number" && d.exitCode !== 0 && (
-          <span className="chip warn-chip">exit {d.exitCode}</span>
-        )}
-        {typeof item.durationMs === "number" && item.durationMs > 500 && (
-          <span className="hint">{fmtDuration(item.durationMs)}</span>
-        )}
-      </div>
-      {open && (
-        <>
-          {d?.kind === "edit" && d.diff ? (
-            <Diff diff={d.diff} />
-          ) : item.output ? (
-            <Output text={item.output} error={item.state === "error"} />
-          ) : null}
-          {item.error && item.state === "error" && !item.output && (
-            <div className="banner">{item.error.slice(0, 600)}</div>
-          )}
-        </>
-      )}
-    </div>
-  );
-});
-
-const OUTPUT_COLLAPSE_LINES = 14;
-
-const Output = memo(function Output({
-  text,
-  error,
-}: {
-  text: string;
-  error?: boolean;
-}): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
-  const lines = text.replace(/\n+$/, "").split("\n");
-  const collapsed = !expanded && lines.length > OUTPUT_COLLAPSE_LINES;
-  const shown = collapsed
-    ? [...lines.slice(0, 6), `… ${fmtCount(lines.length - 12)} lines …`, ...lines.slice(-6)]
-    : lines;
-  return (
-    <div>
-      <pre className={`tool-output${error ? " error" : ""}`}>{shown.join("\n")}</pre>
-      <div className="row">
-        {lines.length > OUTPUT_COLLAPSE_LINES && (
-          <button className="btn btn-ghost" onClick={() => setExpanded((v) => !v)}>
-            {expanded ? "Collapse" : `Show all ${fmtCount(lines.length)} lines`}
-          </button>
-        )}
-        <button className="btn btn-ghost" onClick={() => void navigator.clipboard.writeText(text)}>
-          Copy
-        </button>
-      </div>
-    </div>
-  );
-});
-
-const DIFF_COLLAPSE_LINES = 80;
-
-export const Diff = memo(function Diff({ diff }: { diff: string }): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
-  const lines = diff.split("\n");
-  const shown = expanded ? lines : lines.slice(0, DIFF_COLLAPSE_LINES);
-  return (
-    <div>
-      <pre className="diff">
-        {shown.map((l, i) => (
-          <div
-            key={i}
-            className={
-              l.startsWith("+") && !l.startsWith("+++")
-                ? "l-add"
-                : l.startsWith("-") && !l.startsWith("---")
-                  ? "l-del"
-                  : l.startsWith("@@")
-                    ? "l-hunk"
-                    : undefined
-            }
-          >
-            {l || " "}
-          </div>
-        ))}
-      </pre>
-      <div className="row">
-        {lines.length > DIFF_COLLAPSE_LINES && (
-          <button className="btn btn-ghost" onClick={() => setExpanded((v) => !v)}>
-            {expanded ? "Collapse" : `Show all ${fmtCount(lines.length)} lines`}
-          </button>
-        )}
-        <button className="btn btn-ghost" onClick={() => void navigator.clipboard.writeText(diff)}>
-          Copy
-        </button>
-      </div>
-    </div>
-  );
-});
 
 // ---- advisors -------------------------------------------------------------
 
@@ -1334,27 +1236,30 @@ const AdvisorCard = memo(function AdvisorCard({
   const [open, setOpen] = useState(item.severity === "blocker");
   const preview = item.text.replace(/\s+/g, " ").trim();
   return (
-    <div className={`advisor-card ${item.severity}`}>
+    <div className={`advisor-card ${item.severity}${open ? " open" : ""}`}>
       <button
         type="button"
         className="advisor-head"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        <span className="tool-chevron">{open ? "▾" : "▸"}</span>
+        <UsersIcon size={14} />
         <span className="advisor-name">{item.name}</span>
-        <span className={`severity-badge ${item.severity}`}>
+        <span className={`severity ${item.severity}`}>
           {item.severity === "unknown" ? "note" : item.severity}
         </span>
+        <span className="advisor-preview">{open ? "" : preview}</span>
         {item.at && (
-          <span className="hint">
+          <time className="advisor-time" dateTime={item.at}>
             {new Date(item.at).toLocaleTimeString(undefined, {
               hour: "2-digit",
               minute: "2-digit",
             })}
-          </span>
+          </time>
         )}
-        {!open && <span className="advisor-preview hint">{preview}</span>}
+        <span className="disclosure">
+          <ChevronRightIcon size={13} />
+        </span>
       </button>
       {open && (
         <div className="advisor-body">
@@ -1373,243 +1278,117 @@ const SubagentCard = memo(function SubagentCard({
   item: Extract<TranscriptItem, { kind: "subagent" }>;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
-  const status =
-    item.state === "running"
-      ? item.currentTool
-        ? `running ${item.currentTool}`
-        : (item.activity ?? "running")
-      : item.state === "error"
-        ? (item.error ?? "failed")
-        : "complete";
+  const running = item.state === "running";
+  const status = running
+    ? item.currentTool
+      ? `Running ${item.currentTool}`
+      : (item.activity ?? "Running")
+    : item.state === "error"
+      ? (item.error ?? "Failed")
+      : undefined;
   return (
-    <div className={`subagent-card ${item.state}`}>
-      <div className="subagent-head" onClick={() => setOpen((v) => !v)}>
-        <span className="chip">
-          Subagent{item.agent && item.agent !== "task" ? ` · ${item.agent}` : ""}
+    <div className={`subagent-card ${item.state}${open ? " open" : ""}`}>
+      <button
+        type="button"
+        className="subagent-head"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {running ? <OrbitMark size={14} spinning /> : <BotIcon size={14} className="tool-icon" />}
+        <span className="subagent-kind">
+          {item.agent && item.agent !== "task" ? item.agent : "Subagent"}
         </span>
-        <span className="subagent-label">{item.label}</span>
-        <span className="spacer" />
-        <span className="hint">{status}</span>
-      </div>
-      <div className="subagent-meta hint">
-        {fmtCount(item.toolCalls)} tool calls
-        {typeof item.tokens === "number" && ` · ${fmtTokens(item.tokens)} tokens`}
-        {typeof item.durationMs === "number" && ` · ${fmtDuration(item.durationMs)}`}
-        {item.model && ` · ${item.model}`}
-      </div>
-      {open && item.task && (
-        <div className="subagent-task">
-          <div className="hint">Task</div>
-          <div>{item.task}</div>
+        <span className="subagent-label truncate">{item.label}</span>
+        <span className="tool-meta">
+          {status && <span className={item.state === "error" ? "tool-exit" : ""}>{status}</span>}
+          <span>
+            {fmtCount(item.toolCalls)} call{item.toolCalls === 1 ? "" : "s"}
+          </span>
+          {typeof item.durationMs === "number" && <span>{fmtDuration(item.durationMs)}</span>}
+          <span className="disclosure">
+            <ChevronRightIcon size={13} />
+          </span>
+        </span>
+      </button>
+      {open && (
+        <div className="subagent-body">
+          <div className="hint">
+            {[
+              item.model,
+              typeof item.tokens === "number" ? `${fmtTokens(item.tokens)} tokens` : undefined,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </div>
+          {item.task && <div className="subagent-task">{item.task}</div>}
         </div>
       )}
     </div>
   );
 });
 
-// ---- approvals ------------------------------------------------------------
+// ---- requests ---------------------------------------------------------------
+//
+// The dock above the composer is where a request is answered. The transcript
+// keeps the record: that something was asked here, and what the answer was.
 
-const ApprovalCard = memo(function ApprovalCard({
+const ApprovalRow = memo(function ApprovalRow({
   item,
-  sessionId,
 }: {
   item: Extract<TranscriptItem, { kind: "approval" }>;
-  sessionId: string;
 }): JSX.Element {
-  const [busy, setBusy] = useState(false);
-
-  const respond = async (optionId: string) => {
-    setBusy(true);
-    try {
-      await engine.request("approval.respond", {
-        sessionId,
-        approvalId: item.approvalId,
-        optionId,
-      });
-    } catch {
-      setBusy(false); // resolution event flips the card on success
-    }
-  };
-
-  if (item.state !== "pending") {
-    const label =
-      item.state === "cancelled"
-        ? "Cancelled"
-        : (item.options.find((o) => o.id === item.resolution)?.label ?? item.resolution);
-    return (
-      <div className="approval-card resolved">
-        <span className="chip">{item.toolName}</span>
-        <span className="tool-arg mono">{item.detail ?? item.summary}</span>
-        <span className="spacer" />
-        <span className="hint">{label}</span>
-      </div>
-    );
-  }
-
+  const pending = item.state === "pending";
+  const option = item.options.find((o) => o.id === item.resolution);
+  const refused = item.state === "cancelled" || option?.kind === "deny";
   return (
-    <div className="approval-card" id={`titem-${item.id}`}>
-      <div className="approval-head">
-        <span className="approval-title">Approval needed</span>
-        <span className="chip">{item.toolName}</span>
-      </div>
-      <div className="approval-summary">{item.summary}</div>
-      {item.detail && <pre className="tool-output approval-detail">{item.detail}</pre>}
-      <div className="row approval-actions">
-        {item.options.map((o) => (
-          <button
-            key={o.id}
-            className={`btn ${o.kind === "deny" ? "btn-danger" : o.kind === "allow" ? "btn-primary" : ""}`}
-            disabled={busy}
-            onClick={() => void respond(o.id)}
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
+    <div className={`request-row${pending ? " pending" : refused ? " refused" : ""}`}>
+      {pending ? (
+        <ShieldAskIcon size={14} />
+      ) : refused ? (
+        <CloseIcon size={14} />
+      ) : (
+        <CheckIcon size={14} />
+      )}
+      <span className="request-state">
+        {pending
+          ? "Waiting for you"
+          : item.state === "cancelled"
+            ? "Cancelled"
+            : (option?.label ?? item.resolution)}
+      </span>
+      <span className="chip">{item.toolName}</span>
+      <span className="tool-arg mono" title={item.detail ?? item.summary}>
+        {item.detail ?? item.summary}
+      </span>
     </div>
   );
 });
 
-// ---- extension UI ---------------------------------------------------------
-
-const InteractionCard = memo(function InteractionCard({
+const InteractionRow = memo(function InteractionRow({
   item,
-  sessionId,
 }: {
   item: Extract<TranscriptItem, { kind: "interaction" }>;
-  sessionId: string;
 }): JSX.Element {
-  const [busy, setBusy] = useState(false);
-  const [text, setText] = useState(item.ui.kind === "editor" ? item.ui.initial : "");
-
-  const respond = async (value: unknown, cancelled = false) => {
-    setBusy(true);
-    try {
-      await engine.request("extension.ui.respond", {
-        sessionId,
-        requestId: item.requestId,
-        value,
-        cancelled,
-      });
-      // The worker resolves the promise; the local card state flips when the
-      // store sees the response acknowledged (no dedicated event — mark now).
-      useStore.getState().apply({
-        type: "approval.resolved",
-        sessionId,
-        approvalId: item.requestId,
-        optionId: cancelled ? "cancelled" : "ok",
-      } as never);
-    } catch {
-      setBusy(false);
-    }
-  };
-
-  if (item.state !== "pending") {
-    return (
-      <div className="approval-card resolved">
-        <span className="chip">{item.extensionName}</span>
-        <span className="hint">{item.state === "cancelled" ? "Cancelled" : "Answered"}</span>
-      </div>
-    );
-  }
-
-  const ui = item.ui;
+  const pending = item.state === "pending";
   return (
-    <div className="approval-card" id={`titem-${item.id}`}>
-      <div className="approval-head">
-        <span className="approval-title">
-          {ui.kind === "unsupported" ? "Unsupported interaction" : "Input needed"}
-        </span>
-        {item.extensionName !== "extension" && <span className="chip">{item.extensionName}</span>}
-      </div>
-
-      {ui.kind === "confirm" && (
-        <>
-          <div className="approval-summary">{ui.title}</div>
-          {ui.message && <div className="hint">{ui.message}</div>}
-          <div className="row approval-actions">
-            <button className="btn btn-primary" disabled={busy} onClick={() => void respond(true)}>
-              Confirm
-            </button>
-            <button className="btn" disabled={busy} onClick={() => void respond(false)}>
-              Cancel
-            </button>
-          </div>
-        </>
+    <div className={`request-row${pending ? " pending" : ""}`}>
+      {pending ? (
+        <ShieldAskIcon size={14} />
+      ) : item.state === "cancelled" ? (
+        <CloseIcon size={14} />
+      ) : (
+        <CheckIcon size={14} />
       )}
-
-      {ui.kind === "select" && (
-        <>
-          <div className="approval-summary">{ui.title}</div>
-          <div className="select-options">
-            {ui.options.map((o) => (
-              <button
-                key={o.id}
-                className="btn select-option"
-                disabled={busy}
-                onClick={() => void respond(o.id)}
-              >
-                {o.label}
-              </button>
-            ))}
-          </div>
-          <div className="row approval-actions">
-            <button
-              className="btn btn-ghost"
-              disabled={busy}
-              onClick={() => void respond(undefined, true)}
-            >
-              Cancel
-            </button>
-          </div>
-        </>
-      )}
-
-      {(ui.kind === "input" || ui.kind === "editor") && (
-        <>
-          <div className="approval-summary">{ui.title}</div>
-          {ui.kind === "input" ? (
-            <input
-              className="input"
-              type={ui.secret ? "password" : "text"}
-              placeholder={ui.placeholder}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) void respond(text);
-              }}
-              autoFocus
-            />
-          ) : (
-            <textarea
-              className="input"
-              rows={8}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              autoFocus
-            />
-          )}
-          <div className="row approval-actions">
-            <button className="btn btn-primary" disabled={busy} onClick={() => void respond(text)}>
-              Submit
-            </button>
-            <button className="btn" disabled={busy} onClick={() => void respond(undefined, true)}>
-              Cancel
-            </button>
-          </div>
-        </>
-      )}
-
-      {ui.kind === "unsupported" && (
-        <>
-          <div className="hint">{ui.description}</div>
-          <div className="row approval-actions">
-            <button className="btn" disabled={busy} onClick={() => void respond(undefined, true)}>
-              Dismiss
-            </button>
-          </div>
-        </>
-      )}
+      <span className="request-state">
+        {pending ? "Waiting for you" : item.state === "cancelled" ? "Dismissed" : "Answered"}
+      </span>
+      <span className="truncate">
+        {"title" in item.ui
+          ? item.ui.title
+          : item.ui.kind === "unsupported"
+            ? item.ui.description
+            : item.ui.message}
+      </span>
     </div>
   );
 });

@@ -28,10 +28,17 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
+/** The text of a failed request. The engine rejects with a plain `{ kind, message }`, not an Error. */
+export function errorMessage(e: unknown): string {
+  const message = (e as { message?: unknown } | undefined)?.message;
+  return typeof message === "string" && message ? message : String(e);
+}
+
 export class EngineClient {
   #pending = new Map<string, Pending>();
   #seq = 0;
   #lastSequence = 0;
+  #generation = 0;
   #unlisteners: UnlistenFn[] = [];
 
   onEvent: (e: ProductEvent) => void = () => {};
@@ -47,10 +54,17 @@ export class EngineClient {
   onSequenceGap: () => void = () => {};
 
   async connect(): Promise<void> {
-    this.#unlisteners.push(
-      await listen<string>("engine://frame", (ev) => this.#onFrame(ev.payload)),
-    );
-    this.#unlisteners.push(
+    // dispose() can run while listen() is still registering (React StrictMode
+    // mounts twice). A listener that arrives late belongs to a closed
+    // connection: keeping it would deliver every event twice.
+    const generation = ++this.#generation;
+    const keep = (unlisten: UnlistenFn) => {
+      if (generation === this.#generation) this.#unlisteners.push(unlisten);
+      else unlisten();
+    };
+    keep(await listen<string>("engine://frame", (ev) => this.#onFrame(ev.payload)));
+    if (generation !== this.#generation) return;
+    keep(
       await listen<any>("engine://supervisor", (ev) => {
         // A dead engine resets the stream; do not report a false gap after restart.
         if (ev.payload?.kind === "spawning") this.#lastSequence = 0;
@@ -74,6 +88,7 @@ export class EngineClient {
   }
 
   dispose(): void {
+    this.#generation++;
     for (const u of this.#unlisteners) u();
     this.#unlisteners = [];
     this.#failPending("The engine connection closed.");

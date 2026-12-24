@@ -46,6 +46,13 @@ interface PendingRequest {
 
 const STDERR_RING_SIZE = 40;
 
+/** For a request that crossed the worker's `session.hibernated` on the way. */
+const asleep = (): Error =>
+  Object.assign(new Error("This session has just been put to sleep. Send it again to wake it."), {
+    kind: "engine",
+    retryable: true,
+  });
+
 class Worker {
   readonly sessionId: string;
   readonly summary: SessionSummary;
@@ -81,7 +88,7 @@ class Worker {
       this.#exited = true;
       // Fail every in-flight request rather than leaving the host hanging.
       for (const [, p] of this.#pending) {
-        p.reject(new Error("The session engine exited unexpectedly."));
+        p.reject(this.hibernated ? asleep() : new Error("The session engine exited unexpectedly."));
       }
       this.#pending.clear();
       onExit(code);
@@ -167,6 +174,8 @@ class Worker {
 
   request<T = unknown>(type: string, payload: unknown, timeoutMs = 120_000): Promise<T> {
     if (this.#exited) return Promise.reject(new Error("The session engine is not running."));
+    // Between its goodbye and its exit it would accept work and lose it.
+    if (this.hibernated && type !== "worker.shutdown") return Promise.reject(asleep());
     const requestId = randomUUID();
     const frame = encodeFrame({ protocolVersion: PROTOCOL_VERSION, requestId, type, payload });
 
@@ -613,8 +622,15 @@ export class WorkerSupervisor {
   /** Route a session-scoped request to its worker. */
   async route<T = unknown>(sessionId: string, type: string, payload: unknown): Promise<T> {
     const worker = this.get(sessionId);
+    // Stopping something has to work also while the workspace is being shipped.
     if (
-      ["worker.ping", "usage.session", "session.evidence.refresh", "session.abort"].includes(type)
+      [
+        "worker.ping",
+        "usage.session",
+        "session.evidence.refresh",
+        "session.abort",
+        "session.job.cancel",
+      ].includes(type)
     ) {
       return worker.request<T>(type, payload);
     }

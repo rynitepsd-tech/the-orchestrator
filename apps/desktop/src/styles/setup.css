@@ -1,0 +1,864 @@
+/* First-run setup and the new-session sheet. */
+
+/* --- setup: a full window, one idea at a time ------------------------------------ */
+
+.modal-backdrop:has(> .onb) {
+  display: block;
+  padding: 0;
+  background: var(--bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.onb {
+  --onb-col: 620px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+
+.onb-bar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: var(--titlebar-h);
+}
+.onb-skip {
+  position: absolute;
+  top: 11px;
+  right: 12px;
+}
+.onb-progress {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.onb-progress li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.onb-progress li + li::before {
+  content: "";
+  width: 28px;
+  margin: 0 5px 0 12px;
+  border-top: 1px solid var(--border-strong);
+}
+.onb-progress .current {
+  color: var(--text);
+  font-weight: 500;
+}
+.onb-progress .done {
+  color: var(--text-muted);
+}
+.onb-progress-mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg-active);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.current > .onb-progress-mark {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.done > .onb-progress-mark {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+/* Not positioned, on purpose: see .onb-form .pf-foot. */
+.onb-page {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.onb-page > * {
+  animation: fade-in 0.16s;
+}
+.onb-page:focus-visible,
+.ns-body:focus-visible {
+  outline: none;
+}
+.onb-col {
+  width: min(100% - 48px, var(--onb-col));
+  margin: 0 auto;
+  padding: 40px 0 36px;
+}
+.onb-head {
+  margin-bottom: 26px;
+}
+.onb-head h1 {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.onb-head p {
+  max-width: 560px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 14.5px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.onb-banner {
+  width: 100%;
+  margin-bottom: 22px;
+  text-align: left;
+}
+.onb-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.onb-col > .onb-status {
+  margin-bottom: 18px;
+}
+.onb-saved {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -8px 0 22px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.onb-saved .chip svg {
+  color: var(--ok);
+}
+
+/* Settings' own note on credentials, one step below this page's lead. */
+.onb-providers > .onb-head {
+  margin-bottom: 14px;
+}
+.onb-providers .set-note {
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+
+.onb-foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: min(100% - 48px, var(--onb-col));
+  height: 60px;
+  margin: 0 auto;
+  border-top: 1px solid var(--border);
+}
+/* What scrolls dissolves into the footer instead of being cut by it, which also
+   says that there is more. */
+.onb-foot::before,
+.ns-body + *::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 calc(100% + 1px);
+  height: 28px;
+  background: linear-gradient(to top, var(--bg), transparent);
+  pointer-events: none;
+}
+.ns-body + *::before {
+  background: linear-gradient(to top, var(--bg-raised), transparent);
+}
+.onb-foot > .btn-ghost:first-child {
+  margin-left: -11px;
+}
+.onb-foot-note {
+  margin-right: 6px;
+}
+/*
+ * The preset form brings its own save button, at the end of a long scroll.
+ * Anchored to the window instead, it sits in the footer, always in reach. This
+ * needs every box between here and .onb to stay unpositioned, and a query
+ * container counts as positioned. The column never gets narrow enough for the
+ * form's own container queries, so nothing is lost by switching it off.
+ */
+.onb-form .preset-form {
+  container-type: normal;
+}
+.onb-foot.with-save {
+  padding-right: 152px;
+}
+.onb-form .pf-foot {
+  position: absolute;
+  z-index: 1;
+  right: max(24px, calc((100% - var(--onb-col)) / 2));
+  bottom: 15px;
+  margin: 0;
+}
+.onb-form .pf-foot .btn-primary {
+  width: 144px;
+}
+/* One preset saved: the main action is moving on, so Continue takes the corner. */
+.onb-form.again .pf-foot {
+  right: calc(max(24px, (100% - var(--onb-col)) / 2) + 92px);
+}
+.onb-foot:not(.with-save) > .btn-primary {
+  min-width: 84px;
+}
+.onb-form.again .pf-foot .btn-primary {
+  width: auto;
+  border-color: var(--border-strong);
+  background: var(--bg-field);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+}
+
+/* --- setup: welcome and summary ---------------------------------------------------- */
+
+.onb-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100% - 48px, 600px);
+  margin: auto;
+  /* Optical centre, as on the home screen. */
+  padding: 20px 0 7vh;
+  text-align: center;
+}
+.onb-hero-title {
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+.onb-lead {
+  max-width: 540px;
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 15.5px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+.onb-cta {
+  height: 38px;
+  margin-top: 26px;
+  padding: 0 20px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.onb-hero > .onb-status {
+  margin-top: 18px;
+}
+.onb-hero > .onb-banner {
+  margin: 22px 0 0;
+}
+
+.onb-orbit {
+  --r: 120px;
+  --hub: 60px;
+  position: relative;
+  width: 100%;
+  /* Label, node and ring above the hub; ring alone below it. */
+  height: calc(var(--r) * 2 + 62px);
+  margin-bottom: 30px;
+}
+.onb-ring,
+.onb-node,
+.onb-label {
+  --x: 0px;
+  --y: 0px;
+  position: absolute;
+  left: calc(50% + var(--x));
+  top: calc(100% - var(--r) + var(--y));
+}
+.onb-ring {
+  width: calc(var(--r) * 2);
+  height: calc(var(--r) * 2);
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.onb-node {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--teal);
+  /* Cuts the ring, so each satellite sits on it rather than over it. */
+  box-shadow: 0 0 0 5px var(--bg);
+  color: var(--bg);
+  transform: translate(-50%, -50%);
+}
+.onb-node .provider-icon {
+  color: inherit;
+}
+.onb-node.hub {
+  width: var(--hub);
+  height: var(--hub);
+  background: var(--accent-text);
+}
+/* Three satellites, a third of a turn apart, as in the icon. */
+.onb-orbit > .top {
+  --y: calc(var(--r) * -1);
+}
+.onb-orbit > .left {
+  --x: calc(var(--r) * -0.866);
+  --y: calc(var(--r) * 0.5);
+}
+.onb-orbit > .right {
+  --x: calc(var(--r) * 0.866);
+  --y: calc(var(--r) * 0.5);
+}
+.onb-label {
+  width: max-content;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.onb-label strong {
+  display: block;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* On the lower satellites' line, so all three labels read across. */
+.onb-label.hub {
+  --y: calc(var(--r) * 0.5);
+  transform: translate(-50%, -50%);
+}
+.onb-label.hub strong {
+  color: var(--accent-text);
+}
+.onb-label.top {
+  transform: translate(-50%, calc(-100% - 28px));
+}
+.onb-label.left {
+  transform: translate(calc(-100% - 34px), -50%);
+  text-align: right;
+}
+.onb-label.right {
+  transform: translate(34px, -50%);
+  text-align: left;
+}
+
+.onb-mark {
+  margin-bottom: 24px;
+  color: var(--text-muted);
+}
+.onb-crews {
+  width: min(100%, 540px);
+  margin-top: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.onb-crew {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  gap: 14px;
+  padding: 10px 16px;
+  text-align: left;
+}
+.onb-crew + .onb-crew {
+  border-top: 1px solid var(--border);
+}
+.onb-crew-name {
+  line-height: 26px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.onb-crew-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.onb-keys {
+  display: flex;
+  gap: 20px;
+  margin-top: 20px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.onb-keys .kbd {
+  margin-right: 5px;
+}
+
+@media (max-height: 680px) {
+  .onb-orbit {
+    --r: 102px;
+    --hub: 52px;
+    margin-bottom: 20px;
+  }
+  /* A failed engine is explained here too; keep all of it in the window. */
+  .onb-hero:has(> .onb-banner) > .onb-orbit {
+    --r: 92px;
+  }
+  .onb-hero {
+    padding: 8px 0 24px;
+  }
+  .onb-hero-title {
+    font-size: 28px;
+  }
+  .onb-lead {
+    margin-top: 9px;
+    font-size: 14.5px;
+  }
+  .onb-cta {
+    margin-top: 20px;
+  }
+  .onb-hero > .onb-status {
+    margin-top: 14px;
+  }
+  .onb-col {
+    padding-top: 24px;
+  }
+}
+
+/* --- new session: every launch option ------------------------------------------------ */
+
+.ns {
+  display: flex;
+  flex-direction: column;
+  width: min(780px, 100%);
+  padding: 0;
+  overflow: hidden;
+}
+.ns-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: 56px;
+  padding: 0 14px 0 24px;
+  border-bottom: 1px solid var(--border);
+}
+.ns-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.ns-group {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr);
+  gap: 32px;
+  padding: 20px 24px;
+}
+.ns-group + .ns-group {
+  border-top: 1px solid var(--border);
+}
+.ns-group-head h3 {
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.ns-group-head p {
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.ns-group-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+}
+.ns .hint {
+  line-height: 1.5;
+}
+.ns-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.ns-label {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.ns-optional {
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+/* presets */
+.ns-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ns-preset {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-field);
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.ns-preset:hover {
+  background: var(--bg-hover);
+}
+.ns-preset.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ns-preset-use {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 5px 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ns-preset-del {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: 5px;
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.ns-preset:not(:hover) .ns-preset-del:not(:focus-visible) {
+  color: color-mix(in srgb, var(--text-faint) 60%, transparent);
+}
+.ns-preset-del:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* project */
+.ns-project {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.ns-browse {
+  height: 32px;
+}
+/* One line high: a path that does not fit beside the name wraps out of sight. */
+.ns-project-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  height: 20px;
+  overflow: hidden;
+  line-height: 20px;
+}
+.ns-project-text > span {
+  max-width: 100%;
+  line-height: inherit;
+  white-space: nowrap;
+}
+.ns-path-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+
+/* model and effort */
+.ns-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px 10px;
+}
+.ns-model.with-effort {
+  grid-template-columns: minmax(0, 1fr) 148px;
+}
+/* The picker's "not connected" notice needs the whole width, not one column. */
+.ns-model > .ns-field {
+  display: contents;
+}
+.ns-model .ns-label {
+  grid-row: 1;
+}
+.ns-model .select {
+  grid-row: 2;
+}
+.ns-model .field-banner {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  margin-top: 2px;
+}
+
+/* a bordered list of rows: run options, the advisor roster */
+.ns-list {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.ns-list > * + * {
+  border-top: 1px solid var(--border);
+}
+.ns-toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+}
+.ns-toggle-icon {
+  align-self: flex-start;
+  padding-top: 1.5px;
+  color: var(--text-muted);
+}
+.ns-toggle-text {
+  flex: 1;
+  min-width: 0;
+}
+.ns-toggle-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.ns-toggle .hint {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  text-wrap: balance;
+}
+.ns-roster-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -5px;
+}
+.ns-roster-foot > .hint {
+  text-wrap: pretty;
+}
+.ns-roster-foot > .btn {
+  margin: -4px -9px 0 0;
+}
+
+/* advisors: teal, as everywhere */
+.ns-advisor {
+  scroll-margin-block: 12px;
+}
+.ns-advisor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 14px;
+  transition: background 0.12s;
+}
+.ns-advisor:first-child > .ns-advisor-row {
+  border-radius: 11px 11px 0 0;
+}
+.ns-advisor-row:has(> .ns-advisor-main:hover) {
+  background: var(--bg-hover);
+}
+.ns-advisor-row input[role="switch"]:checked {
+  background: var(--teal);
+}
+.ns-advisor-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  padding: 9px 4px 9px 12px;
+  border-radius: 11px;
+}
+.ns-advisor-chevron {
+  color: var(--text-faint);
+  transition:
+    transform 0.15s var(--ease),
+    color 0.12s;
+}
+.ns-advisor-main:hover .ns-advisor-chevron {
+  color: var(--text);
+}
+.ns-advisor-main[aria-expanded="true"] .ns-advisor-chevron {
+  transform: rotate(90deg);
+}
+.ns-advisor-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ns-advisor-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ns-advisor-name {
+  flex: 0 1 auto;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 550;
+}
+.ns-advisor-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.ns-advisor-text > .hint {
+  font-size: 12px;
+}
+.ns-advisor.off .ns-advisor-text {
+  opacity: 0.6;
+}
+.ns-advisor.off .ns-advisor-name {
+  color: var(--text-muted);
+}
+.ns-advisor-editor {
+  display: grid;
+  gap: 14px;
+  padding: 2px 14px 14px 36px;
+  animation: fade-in 0.14s;
+}
+.ns-advisor-editor textarea {
+  min-height: 74px;
+}
+.ns-advisor-actions {
+  display: flex;
+  align-items: center;
+}
+.ns-remove {
+  margin-left: -9px;
+}
+.ns-remove:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.ns-note {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 14px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ns-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 0 0 11px 11px;
+  color: var(--text-muted);
+  font-size: 13px;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.ns-add:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.ns-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+.ns-draft .input {
+  flex: 1;
+}
+.ns-draft .btn {
+  height: 32px;
+}
+.ns-draft .input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+.ns-draft-problem {
+  width: 100%;
+  padding: 0 2px;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+/* approvals */
+.ns-approvals .seg {
+  height: 28px;
+  padding: 0 12px;
+}
+.ns-approvals .hint {
+  margin-top: 8px;
+}
+.ns-approvals.full .seg.on,
+.ns-approvals.full .hint {
+  color: var(--warn);
+}
+
+/* footer */
+.ns-failed {
+  position: relative;
+  flex: none;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+.ns-foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 58px;
+  padding: 0 24px;
+  border-top: 1px solid var(--border);
+}
+.ns-save {
+  margin-left: -11px;
+}
+.ns-save.saved,
+.ns-save.saved:hover:not(:disabled) {
+  color: var(--ok);
+}
+.ns-foot > .orbit-mark,
+.ns-problem {
+  margin-right: 6px;
+}
+.ns-preset-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ns-preset-draft .input {
+  width: 200px;
+  min-height: 30px;
+  padding-block: 5px;
+}
+.ns-start {
+  min-width: 108px;
+}

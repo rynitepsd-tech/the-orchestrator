@@ -158,6 +158,14 @@ describe("redaction", () => {
     expect(small.truncated).toBe(false);
     expect(small.output).toBe("hello");
   });
+
+  test("a private key that the size limit cuts through stays hidden", () => {
+    const key = `-----BEGIN PRIVATE KEY-----\n${"MIIEvQ".repeat(200)}\n-----END PRIVATE KEY-----`;
+    const { output, truncated } = sanitizeOutput(`before\n${key}`, 600);
+    expect(truncated).toBe(true);
+    expect(output).toContain("before");
+    expect(output).not.toContain("MIIE");
+  });
 });
 
 describe("advisor model selector", () => {

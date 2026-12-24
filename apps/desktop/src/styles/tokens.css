@@ -1,0 +1,143 @@
+/*
+ * Design tokens. See docs/DESIGN.md for how they are meant to be used.
+ *
+ * Two hues carry meaning and nothing else uses them: blue is the primary agent
+ * and the main action, teal is the advisors. Both come from the app icon.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* surfaces, back to front */
+  --bg: #ffffff;
+  --bg-sidebar: #fafafa;
+  --bg-raised: #ffffff;
+  --bg-sunken: #f6f6f7;
+  --bg-bubble: #f1f1f3;
+  --bg-float: rgb(255 255 255 / 86%);
+  --bg-hover: rgb(9 9 11 / 4.5%);
+  --bg-active: rgb(9 9 11 / 8%);
+  --bg-field: #ffffff;
+
+  --border: #e7e7ea;
+  --border-strong: #d6d6db;
+
+  --text: #18181b;
+  --text-muted: #5f5f68;
+  --text-faint: #71717b;
+
+  /* primary agent, main action */
+  --accent: #2f5ff0;
+  --accent-hover: #2651d8;
+  --accent-text: #2a55dd;
+  --accent-soft: rgb(47 95 240 / 9%);
+  --on-accent: #ffffff;
+  --link: var(--accent-text);
+  --ring: rgb(47 95 240 / 45%);
+
+  /* advisors */
+  --teal: #0b7a6b;
+  --teal-soft: rgb(13 148 130 / 9%);
+
+  --ok: #0a7a52;
+  --ok-soft: rgb(16 160 108 / 10%);
+  --warn: #9a5700;
+  --warn-soft: rgb(217 130 10 / 11%);
+  --danger: #c82635;
+  --danger-soft: rgb(220 50 65 / 8%);
+  --add: var(--ok);
+  --del: var(--danger);
+  --add-line: rgb(16 160 108 / 11%);
+  --del-line: rgb(220 50 65 / 9%);
+
+  --scrim: rgb(24 24 27 / 26%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px -12px rgb(0 0 0 / 14%);
+  --shadow-float:
+    0 0 0 1px rgb(0 0 0 / 7%), 0 4px 12px rgb(0 0 0 / 6%), 0 18px 44px -10px rgb(0 0 0 / 20%);
+  --scroll-thumb: rgb(9 9 11 / 16%);
+
+  /* geometry */
+  --radius-sm: 5px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 18px;
+  --titlebar-h: 48px;
+  --measure: 748px;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "JetBrains Mono", monospace;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #060607;
+  --bg-sidebar: #060607;
+  --bg-raised: #111113;
+  --bg-sunken: #0c0c0e;
+  --bg-bubble: #1d1d20;
+  --bg-float: rgb(20 20 22 / 82%);
+  --bg-hover: rgb(255 255 255 / 5%);
+  --bg-active: rgb(255 255 255 / 9%);
+  --bg-field: rgb(255 255 255 / 3.5%);
+
+  --border: rgb(255 255 255 / 8%);
+  --border-strong: rgb(255 255 255 / 14%);
+
+  --text: #f2f2f4;
+  --text-muted: #a3a3ac;
+  --text-faint: #7f7f89;
+
+  --accent: #3d6df5;
+  --accent-hover: #5480f8;
+  --accent-text: #8fabff;
+  --accent-soft: rgb(92 130 255 / 14%);
+  --ring: rgb(110 146 255 / 55%);
+
+  --teal: #5cd6c4;
+  --teal-soft: rgb(92 214 196 / 11%);
+
+  --ok: #3ecf96;
+  --ok-soft: rgb(62 207 150 / 12%);
+  --warn: #f5b544;
+  --warn-soft: rgb(245 181 68 / 12%);
+  --danger: #fb7a80;
+  --danger-soft: rgb(251 100 108 / 13%);
+  --add-line: rgb(62 207 150 / 12%);
+  --del-line: rgb(251 100 108 / 12%);
+
+  --scrim: rgb(0 0 0 / 58%);
+  --shadow-sm: none;
+  --shadow-composer: 0 12px 32px -16px rgb(0 0 0 / 70%);
+  --shadow-float: 0 0 0 1px rgb(255 255 255 / 9%), 0 24px 60px -12px rgb(0 0 0 / 80%);
+  --scroll-thumb: rgb(255 255 255 / 16%);
+}
+
+/* Project tiles: eight evenly spaced hues at one lightness, so none shouts. */
+.hue-0 {
+  --hue: 262;
+}
+.hue-1 {
+  --hue: 175;
+}
+.hue-2 {
+  --hue: 330;
+}
+.hue-3 {
+  --hue: 32;
+}
+.hue-4 {
+  --hue: 212;
+}
+.hue-5 {
+  --hue: 145;
+}
+.hue-6 {
+  --hue: 292;
+}
+.hue-7 {
+  --hue: 4;
+}

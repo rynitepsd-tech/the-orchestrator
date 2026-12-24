@@ -59,6 +59,9 @@ describe("model catalog against the real OMP registry", () => {
     ).toBe(true);
     expect(models.some((m) => m.provider === "openai" && m.slowMode)).toBe(true);
     expect(models.some((m) => !m.slowMode)).toBe(true);
+    expect(slowModeAvailable({ provider: "stencil", id: "gpt-5.5", api: "openai-responses" })).toBe(
+      false,
+    );
     expect(slowModeAvailable(undefined)).toBe(false);
   });
 });

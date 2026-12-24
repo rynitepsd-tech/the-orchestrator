@@ -3,6 +3,8 @@ import type { ReviewFinding, TaskSnapshot, VerificationEvidence } from "@orchest
 export const TASK_ENTRY_TYPE = "orchestrator.task";
 export const ANSWER_ENTRY_TYPE = "orchestrator.answer";
 const MAX_REVISIONS = 3;
+/** Phases a task leaves only when the user asks for it. */
+const SETTLED = ["complete", "blocked", "interrupted", "error"];
 
 export interface AnswerSubmission {
   requestId: string;
@@ -52,6 +54,11 @@ export class TaskFinalizer {
     return this.currentId ? this.records.get(this.currentId)?.task : undefined;
   }
 
+  /** The primary has staged an answer that still stands. */
+  get hasCandidate(): boolean {
+    return Boolean(this.currentId && this.records.get(this.currentId)?.candidate);
+  }
+
   restore(records: StoredTask[]): void {
     this.#epoch++;
     this.records.clear();
@@ -62,7 +69,7 @@ export class TaskFinalizer {
     }
     // A process boundary cannot prove any in-flight review or execution settled.
     for (const record of this.records.values()) {
-      if (!["complete", "blocked", "interrupted", "error"].includes(record.task.phase)) {
+      if (!SETTLED.includes(record.task.phase)) {
         record.task.phase = "interrupted";
         record.task.reviewStatus = "incomplete";
         record.task.reviewDetail =
@@ -185,7 +192,8 @@ export class TaskFinalizer {
   stop(detail = "Stopped by the user. No answer was published."): void {
     this.#epoch++;
     for (const record of this.records.values()) {
-      if (record.task.answer || ["interrupted", "error"].includes(record.task.phase)) continue;
+      if (record.task.answer || ["complete", "interrupted", "error"].includes(record.task.phase))
+        continue;
       if (record.task.requestId !== this.currentId && record.task.phase !== "working") continue;
       record.task.phase = "interrupted";
       record.task.reviewStatus = "incomplete";
@@ -198,10 +206,23 @@ export class TaskFinalizer {
     this.#epoch++;
     if (!this.currentId) return;
     const record = this.#record(this.currentId);
-    if (record.task.answer) return;
+    if (record.task.answer || record.task.phase === "complete") return;
     record.task.phase = "error";
     record.task.reviewStatus = "incomplete";
     record.task.reviewDetail = detail;
+    this.#save(record);
+  }
+
+  /**
+   * End a request that needed no answer because no model ran for it, such as a
+   * command an extension handled by itself.
+   */
+  completeWithoutAnswer(): void {
+    const record = this.#active();
+    this.#epoch++;
+    record.task.phase = "complete";
+    record.task.reviewStatus = "not-required";
+    record.task.completedAt = new Date().toISOString();
     this.#save(record);
   }
 
@@ -370,7 +391,7 @@ export class TaskFinalizer {
       this.#epoch === epoch &&
       this.currentId === record.task.requestId &&
       !record.task.answer &&
-      !["interrupted", "error", "blocked"].includes(record.task.phase)
+      !SETTLED.includes(record.task.phase)
     );
   }
 
@@ -384,7 +405,7 @@ export class TaskFinalizer {
   #active(): StoredTask {
     if (!this.currentId) throw new Error("There is no active user request.");
     const record = this.#record(this.currentId);
-    if (record.task.answer || ["interrupted", "error", "blocked"].includes(record.task.phase))
+    if (record.task.answer || SETTLED.includes(record.task.phase))
       throw new Error("This request is not accepting answers; resume or retry explicitly.");
     return record;
   }

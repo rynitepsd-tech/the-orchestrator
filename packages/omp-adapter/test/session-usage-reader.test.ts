@@ -6,8 +6,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { Usage } from "@oh-my-pi/pi-ai/types";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { CHANGE_JOURNAL_FILE } from "@oh-my-pi/pi-coding-agent/session/artifacts-dir-entries";
+import type { DiscoveredSession } from "@orchestrator/protocol";
 import { discoverNestedTranscripts } from "../src/discovery";
+import { searchSessions } from "../src/session-search";
 import { readSessionFileUsage } from "../src/session-usage-reader";
 
 const dirs: string[] = [];
@@ -145,6 +150,38 @@ describe("readSessionFileUsage", () => {
     ]);
   });
 
+  test("a response whose tokens the provider never reported has no cost, not a free one", async () => {
+    // Usage.tokensMissing (pi-catalog types.ts:323-328): its zeros mean unknown.
+    const usage = {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      tokensMissing: true,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } satisfies Usage;
+    const row = assistantMsg("resp-A", 0);
+    const { tokensMissing: _, ...free } = usage;
+    const res = await readSessionFileUsage(
+      fixture([
+        header,
+        { ...row, message: { ...row.message, usage } },
+        { ...row, message: { ...row.message, responseId: "resp-B", usage: free } },
+      ]),
+    );
+    expect(res?.records.map((r) => r.cost)).toEqual([undefined, 0]);
+  });
+
+  test("OMP's record of file changes is not a transcript", async () => {
+    // `<session>/changes.jsonl`, beside the nested transcripts since OMP 19.x
+    // (session/artifacts-dir-entries.ts). Its rows hold edited file contents.
+    const p = join(dirname(fixture([header])), CHANGE_JOURNAL_FILE);
+    writeFileSync(p, `${JSON.stringify(header)}\n${JSON.stringify(assistantMsg("resp-A", 9))}\n`);
+    expect(CHANGE_JOURNAL_FILE).toEndWith(".jsonl");
+    expect(await readSessionFileUsage(p)).toBeNull();
+  });
+
   test("missing file returns null instead of throwing", async () => {
     expect(await readSessionFileUsage("/nonexistent/nope.jsonl")).toBeNull();
   });
@@ -193,5 +230,52 @@ describe("model_usage entries (spend with no message of its own)", () => {
     const idB = b!.records[0].key.split("\u0000").slice(2).join("\u0000");
     expect(idA).toBe(idB);
     expect(idA.startsWith("model-usage:")).toBe(true);
+  });
+});
+
+test("OMP leaves sessions that another client started out of its listings", async () => {
+  // SessionHeader.origin (session/session-entries.ts:78-99): OMP's Chrome side
+  // panel keeps its sessions to itself. The sidebar, search and usage all start
+  // from this listing, so nothing of ours filters them again.
+  const list = async (extra: object) => {
+    const path = fixture([{ ...header, ...extra }, assistantMsg("resp-A", 1000)]);
+    return (await SessionManager.list("/proj", dirname(path))).map((s) => s.id);
+  };
+  expect(await list({})).toEqual(["omp-123"]);
+  expect(await list({ origin: "chrome" })).toEqual([]);
+});
+
+describe("searching the same files", () => {
+  const search = async (lines: unknown[]) => {
+    const path = fixture(lines);
+    const session = { ompSessionId: "omp-123", path, cwd: "/proj" } as DiscoveredSession;
+    return searchSessions([session], "needle");
+  };
+
+  test("narration can be found, reasoning cannot", async () => {
+    const said = (extra: object) => ({
+      type: "message",
+      id: "a1",
+      message: {
+        role: "assistant",
+        content: [{ type: "thinking", thinking: "Found the needle.", ...extra }],
+      },
+    });
+    expect((await search([header, said({ narration: true })])).hits).toHaveLength(1);
+    expect((await search([header, said({})])).hits).toEqual([]);
+  });
+
+  test("a skill is found by what the user typed, not by the skill's own text", async () => {
+    const skill = (prompt: string, content: string) => ({
+      type: "custom_message",
+      id: "s1",
+      customType: "skill-prompt",
+      attribution: "user",
+      content,
+      details: { name: "review", prompt },
+    });
+    const { hits } = await search([header, skill("/skill:review the needle", "# Review")]);
+    expect(hits).toMatchObject([{ entryId: "s1", role: "user" }]);
+    expect((await search([header, skill("/skill:review", "a needle")])).hits).toEqual([]);
   });
 });

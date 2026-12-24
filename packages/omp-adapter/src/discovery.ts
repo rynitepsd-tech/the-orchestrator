@@ -13,7 +13,16 @@ import { promisify } from "node:util";
 // Same exact version as pi-coding-agent's own pi-ai dependency (both pinned),
 // so this resolves to the one shared registry instance.
 import { getProviderDefinition, serviceTierFamily } from "@oh-my-pi/pi-ai";
-// Same pin again: the curated extended-context maxima live in the catalog.
+import { providerPauseReason } from "@oh-my-pi/pi-ai/oauth";
+// Same pin again: names, notices and links per provider, and the curated
+// extended-context maxima, live in the catalog.
+import {
+  providerAccessOff,
+  providerActiveNotice,
+  providerDisplayName,
+  providerLoginNotice,
+  providerManageUrl,
+} from "@oh-my-pi/pi-catalog/compat/auth";
 import { resolveMaxContextWindow } from "@oh-my-pi/pi-catalog/compat/context-window";
 import * as OMP from "@oh-my-pi/pi-coding-agent";
 import {
@@ -22,6 +31,7 @@ import {
   ModelRegistry,
   SessionManager,
 } from "@oh-my-pi/pi-coding-agent";
+import { getAgentDbPath } from "@oh-my-pi/pi-utils/dirs";
 import {
   type AdvisorConfig,
   type DiscoveredSession,
@@ -31,16 +41,20 @@ import {
   type ModelInfo,
   type ProjectInfo,
   type ProviderInfo,
+  type ProviderQuota,
   toOmpAdvisorSelector,
 } from "@orchestrator/protocol";
 import {
   credentialOrigin,
   listDisabledCredentials,
+  oauthLoginScopes,
   providerHasAuth,
   reloadCredentials,
+  sealedLoginProviders,
   usageReports,
 } from "./auth-compat";
 import { isInsideRoot } from "./paths";
+import { quotasFromReports } from "./provider-quota";
 
 const exec = promisify(execFile);
 
@@ -113,6 +127,8 @@ export function slowModeAvailable(model: unknown): boolean {
   if (!model || typeof model !== "object") return false;
   const m = model as { provider?: unknown };
   if (m.provider === "anthropic") return true;
+  // OpenAI's models, but without the tier; OMP refuses the switch there.
+  if (m.provider === "stencil") return false;
   try {
     const family = serviceTierFamily(model as never);
     return family === "openai" || family === "google";
@@ -198,6 +214,26 @@ export function providerConnectKind(name: string): "subscription" | "interactive
   }
 }
 
+/** Shown as the reason a provider is signed out when its login exists but cannot be opened. */
+const SEALED_LOGIN =
+  "This login was saved by the omp command line and cannot be opened here. Sign in again.";
+
+/**
+ * Signed in, but every login lacks the permission the provider needs to serve
+ * requests: it was declined while signing in, or turned off there later.
+ */
+function accessOff(auth: AuthStorage, provider: string): boolean {
+  const scopes = oauthLoginScopes(auth as never, provider);
+  return scopes.length > 0 && scopes.every((scope) => providerAccessOff(provider, scope));
+}
+
+export { providerDisplayName };
+
+/** What to read once after signing in, e.g. how the provider may use prompts. Verbatim from OMP. */
+export function loginNotice(provider: string): string | undefined {
+  return providerLoginNotice(provider);
+}
+
 /** Group the catalogue into providers, reporting real authentication state. */
 export function listProviders(models: ModelInfo[], auth: AuthStorage): ProviderInfo[] {
   const byProvider = new Map<string, ModelInfo[]>();
@@ -220,8 +256,15 @@ export function listProviders(models: ModelInfo[], auth: AuthStorage): ProviderI
     }
     out.push({
       name,
+      displayName: providerDisplayName(name),
       authenticated: list[0].authenticated,
       credentialSource: credentialSource || undefined,
+      notice: providerActiveNotice(name),
+      manageUrl: providerManageUrl(name),
+      accessOff: accessOff(auth, name) || undefined,
+      // OMP reaches a paused provider with no key at all, so it reads as
+      // signed out whatever is stored. The reason is what tells them apart.
+      pausedReason: providerPauseReason(name),
       modelCount: list.length,
       connect: providerConnectKind(name),
     });
@@ -252,12 +295,14 @@ export function listProviders(models: ModelInfo[], auth: AuthStorage): ProviderI
  * so the cost is irrelevant and the answer must be current in both directions.
  *
  * Tombstoned rows are never part of OMP's active credential set, so a
- * provider whose only credential is a tombstone reads as unusable here.
+ * provider whose only credential is a tombstone reads as unusable here. So
+ * does one OMP has paused, and one whose login this app cannot open.
  */
 export async function providerAuthHealth(
   auth: AuthStorage,
   provider: string,
-): Promise<{ usable: boolean; disabledCause?: string }> {
+  agentDir?: string,
+): Promise<{ usable: boolean; disabledCause?: string; pausedReason?: string; sealed?: boolean }> {
   try {
     await reloadCredentials(auth as never);
   } catch {
@@ -266,6 +311,11 @@ export async function providerAuthHealth(
   // No try/catch: an OMP whose credential API we cannot read must surface as
   // an error at the gate, not as a plausible-looking "not connected".
   if (providerHasAuth(auth as never, provider)) return { usable: true };
+  const pausedReason = providerPauseReason(provider);
+  if (pausedReason !== undefined) return { usable: false, pausedReason };
+  if (sealedLoginProviders(getAgentDbPath(agentDir)).has(provider)) {
+    return { usable: false, disabledCause: SEALED_LOGIN, sealed: true };
+  }
   let disabledCause: string | undefined;
   try {
     disabledCause = (await listDisabledCredentials(auth as never, provider))[0]?.cause;
@@ -275,9 +325,20 @@ export async function providerAuthHealth(
   return { usable: false, disabledCause };
 }
 
-/** Disable causes for every provider with a tombstoned credential. */
-export async function listDisabledProviderCauses(auth: AuthStorage): Promise<Map<string, string>> {
+/**
+ * Why a stored login does not work, for every provider that has one: OMP
+ * disabled it, or it was saved in a form this app cannot open.
+ */
+export async function listDisabledProviderCauses(
+  auth: AuthStorage,
+  agentDir?: string,
+): Promise<Map<string, string>> {
   const out = new Map<string, string>();
+  // First, because a login that cannot be opened is newer than any that OMP
+  // disabled before it.
+  for (const provider of sealedLoginProviders(getAgentDbPath(agentDir))) {
+    out.set(provider, SEALED_LOGIN);
+  }
   try {
     for (const t of await listDisabledCredentials(auth as never)) {
       if (!out.has(t.provider)) out.set(t.provider, t.cause);
@@ -294,9 +355,9 @@ export async function listDisabledProviderCauses(auth: AuthStorage): Promise<Map
  * Never inferred from token volume. When a provider does not report limits the
  * caller surfaces "not reported by provider" rather than a guess.
  */
-export async function fetchProviderQuotas(auth: AuthStorage): Promise<unknown[]> {
+export async function fetchProviderQuotas(auth: AuthStorage): Promise<ProviderQuota[]> {
   try {
-    return await usageReports(auth as never);
+    return quotasFromReports(await usageReports(auth as never));
   } catch {
     return [];
   }
@@ -369,6 +430,8 @@ export interface NestedTranscript {
 }
 
 const JSONL = ".jsonl";
+/** OMP's own journal of file changes, kept beside the nested transcripts. */
+const CHANGES_LOG = "changes.jsonl";
 
 /** Classify one nested transcript path (absolute) under `parentPath`. */
 function nestedTranscript(path: string, parentPath: string): NestedTranscript {
@@ -400,7 +463,7 @@ export async function discoverNestedTranscripts(parentPath?: string): Promise<Ne
     if (!existsSync(dir)) return [];
     const names = await readdir(dir).catch(() => [] as string[]);
     return names
-      .filter((n) => n.endsWith(JSONL))
+      .filter((n) => n.endsWith(JSONL) && n !== CHANGES_LOG)
       .sort()
       .map((n) => nestedTranscript(join(dir, n), parentPath));
   }
@@ -409,6 +472,7 @@ export async function discoverNestedTranscripts(parentPath?: string): Promise<Ne
   const out: NestedTranscript[] = [];
   for await (const rel of new Bun.Glob(`*/*/*${JSONL}`).scan(root)) {
     const cut = rel.lastIndexOf("/");
+    if (rel.slice(cut + 1) === CHANGES_LOG) continue;
     out.push(nestedTranscript(join(root, rel), join(root, `${rel.slice(0, cut)}${JSONL}`)));
   }
   return out;
@@ -452,12 +516,18 @@ export async function relocateProjectSessions(
       // falls back to the launch cwd for a missing recorded cwd, which would
       // make moveTo a no-op when it equals the destination. Same pattern as
       // OMP's own moved-project re-rooting.
-      const mgr = await (SessionManager as any).open(path, undefined, undefined, {
+      const mgr = await SessionManager.open(path, undefined, undefined, {
         initialCwd: from,
         suppressBreadcrumb: true,
       });
-      await mgr.moveTo(to);
-      moved.push({ from: path, to: String(mgr.getSessionFile() ?? path) });
+      try {
+        await mgr.moveTo(to);
+        moved.push({ from: path, to: mgr.getSessionFile() ?? path });
+      } finally {
+        // Closing gives up OMP's ownership of the session (see fork.ts), so
+        // the worker that resumes it writes to this file and not to a copy.
+        await mgr.close();
+      }
     } catch (e) {
       errors.push(`${path}: ${(e as Error).message}`);
     }
@@ -593,14 +663,26 @@ export async function gitChanges(cwd: string): Promise<GitChanges> {
 
 const DIFF_TRANSPORT_LIMIT = 512 * 1024;
 
-/** Unified diff (or untracked-file preview) for one file. Read-only. */
-export async function gitDiff(cwd: string, path: string): Promise<GitDiff> {
-  const count = (diff: string, prefix: string): number =>
-    diff.split("\n").filter((l) => l.startsWith(prefix) && !l.startsWith(prefix.repeat(3))).length;
+/** Only what follows the first hunk counts: before it, "---" and "+++" name the file. */
+function changedLines(diff: string): { additions: number; deletions: number } {
+  const from = diff.search(/^@@/m);
+  const lines = from < 0 ? [] : diff.slice(from).split("\n");
+  return {
+    additions: lines.filter((l) => l.startsWith("+")).length,
+    deletions: lines.filter((l) => l.startsWith("-")).length,
+  };
+}
 
+/**
+ * Everything that changed in one file since the last commit, staged or not, or
+ * a preview of a file git does not track. Read-only.
+ */
+export async function gitDiff(cwd: string, path: string): Promise<GitDiff> {
   for (const args of [
-    ["diff", "--no-color", "--", path],
+    ["diff", "--no-color", "HEAD", "--", path],
+    // A repository with no commit yet has no HEAD to compare with.
     ["diff", "--no-color", "--staged", "--", path],
+    ["diff", "--no-color", "--", path],
   ]) {
     try {
       const { stdout } = await exec("git", args, {
@@ -618,8 +700,7 @@ export async function gitDiff(cwd: string, path: string): Promise<GitDiff> {
         diff: truncated ? stdout.slice(0, DIFF_TRANSPORT_LIMIT) : stdout,
         binary: false,
         truncated: truncated || undefined,
-        additions: count(stdout, "+"),
-        deletions: count(stdout, "-"),
+        ...changedLines(stdout),
       };
     } catch {
       /* try next */
@@ -653,7 +734,7 @@ export async function gitDiff(cwd: string, path: string): Promise<GitDiff> {
         diff: truncated ? text.slice(0, DIFF_TRANSPORT_LIMIT) : text,
         binary: false,
         truncated: truncated || undefined,
-        additions: text.split("\n").length,
+        additions: text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0,
         deletions: 0,
         untracked: true,
       };

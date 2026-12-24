@@ -9,26 +9,38 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { JSX } from "react";
 import { useState } from "react";
+import { CloseIcon, ExternalIcon, GlobeIcon, RefreshIcon } from "./icons";
 
 export function PreviewPanel({ url, onClose }: { url: string; onClose: () => void }): JSX.Element {
   const [gen, setGen] = useState(0);
   return (
-    <div className="preview-panel">
+    <section className="preview-panel" aria-label="Live preview">
       <div className="preview-bar">
-        <span className="preview-url" title={url}>
+        <GlobeIcon size={14} />
+        <span className="preview-url selectable" title={url}>
           {url}
         </span>
-        <button className="btn btn-ghost" title="Reload" onClick={() => setGen((n) => n + 1)}>
-          ⟳
+        <button
+          type="button"
+          className="icon-btn small"
+          title="Reload"
+          onClick={() => setGen((n) => n + 1)}
+        >
+          <RefreshIcon size={14} />
         </button>
-        <button className="btn btn-ghost" title="Open in browser" onClick={() => void openUrl(url)}>
-          ↗
+        <button
+          type="button"
+          className="icon-btn small"
+          title="Open in browser"
+          onClick={() => void openUrl(url)}
+        >
+          <ExternalIcon size={14} />
         </button>
-        <button className="btn btn-ghost" title="Close preview" onClick={onClose}>
-          ✕
+        <button type="button" className="icon-btn small" title="Close preview" onClick={onClose}>
+          <CloseIcon size={14} />
         </button>
       </div>
       <iframe key={gen} className="preview-frame" src={url} title="Dev server preview" />
-    </div>
+    </section>
   );
 }

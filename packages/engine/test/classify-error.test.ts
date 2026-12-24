@@ -40,6 +40,32 @@ describe("classifyError", () => {
     expect(quota.retryable).toBe(true);
   });
 
+  test("an account that is out of money or allowance reads as a quota problem", () => {
+    for (const message of [
+      // OMP's wording (pi-ai, google-interactions.ts).
+      "You've reached your monthly Google AI Ultra allowance in third-party apps.",
+      "400 Your credit balance is too low to access the Anthropic API.",
+      "402 This request requires more credits, or fewer max_tokens.",
+      "Payment Required",
+      "Insufficient credits. Add more to continue.",
+      "You are out of credits.",
+      "Credits required to use this model.",
+    ]) {
+      expect(classifyError(new Error(message)).kind).toBe("provider-quota");
+    }
+  });
+
+  test("where OMP saved a refused request is detail, and decides nothing", () => {
+    // Written by appendRawHttpRequestDumpFor400 (pi-ai, utils/http-inspector.ts).
+    const saved = "raw-http-request=/Users/mcp/.omp/logs/http-400-requests/1.json";
+    const err = classifyError(new Error(`400 The request is not valid.\n${saved}`));
+    expect(err.message).toBe("400 The request is not valid.");
+    expect(err.kind).toBe("unknown");
+    expect(err.detail).toContain(saved);
+    const unsaved = classifyError(new Error("400 No.\nraw-http-request-save-failed=EACCES"));
+    expect(unsaved).toMatchObject({ message: "400 No.", kind: "unknown" });
+  });
+
   test("an unrecognised failure stays unknown and is truncated, not dropped", () => {
     const err = classifyError(new Error("x".repeat(5000)));
     expect(err.kind).toBe("unknown");

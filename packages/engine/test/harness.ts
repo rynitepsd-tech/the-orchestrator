@@ -7,7 +7,7 @@
  * module scope. `manager` and `mock` are live from `beforeAll` onward.
  */
 import { afterAll, beforeAll } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompAgentDir } from "@orchestrator/omp-adapter";
@@ -20,6 +20,11 @@ export interface HarnessOptions {
   prefix: string;
   /** Mock model ids registered in every worker (under provider "mockprov"). */
   modelIds: string[];
+  /**
+   * Another name for that provider. What OMP offers for a model depends on it,
+   * e.g. fast mode for "openai". Requests still go to the mock.
+   */
+  provider?: string;
   /** Observe every event after it is captured. */
   onEvent?: (e: ProductEvent) => void;
 }
@@ -49,7 +54,7 @@ export class Harness {
       workerEnv: {
         testProviders: [
           {
-            name: "mockprov",
+            name: this.#opts.provider ?? "mockprov",
             baseUrl: this.mock.url,
             apiKey: "mock-key",
             modelIds: this.#opts.modelIds,
@@ -93,6 +98,12 @@ export class Harness {
     this.roots.push(dir);
     return dir;
   };
+}
+
+/** A project's own OMP settings, as the user would commit them. */
+export function writeProjectConfig(project: string, yaml: string): void {
+  mkdirSync(join(project, ".omp"), { recursive: true });
+  writeFileSync(join(project, ".omp", "config.yml"), yaml);
 }
 
 export async function waitFor(pred: () => boolean, timeoutMs = 30_000): Promise<boolean> {

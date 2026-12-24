@@ -1,10 +1,6 @@
 /**
  * Reasoning-effort picker.
  *
- * Same interaction contract as the model picker: a quiet collapsed row stating
- * the current choice, the segmented control only while actively choosing, and
- * it gets out of the way again the moment a level is picked.
- *
  * Levels come verbatim from the model (`thinking.efforts`), so new tiers such
  * as `xhigh` or `max` appear without code changes. "auto" is OMP's own mode:
  * it picks an effort every turn from how open-ended the request is, and the
@@ -12,16 +8,18 @@
  */
 
 import type { JSX } from "react";
-import { useState } from "react";
+import { effortName, PERSISTENT_EFFORT } from "../lib/models";
+import { Select } from "./ui/Select";
 
 /** OMP's per-turn automatic effort selector. */
-export const AUTO_EFFORT = "auto";
+const AUTO_EFFORT = "auto";
+const MODEL_DEFAULT = "__default";
 
-/** "auto · high" once auto has resolved a level, else the plain level name. */
+/** "Auto (high)" once auto has resolved a level, else the plain level name. */
 export function effortLabel(level: string | undefined, resolved?: string): string {
-  if (!level) return "default";
-  if (level === AUTO_EFFORT && resolved) return `auto · ${resolved}`;
-  return level;
+  if (!level) return "Default";
+  if (level === AUTO_EFFORT && resolved) return `Auto (${effortName(resolved).toLowerCase()})`;
+  return effortName(level);
 }
 
 export function EffortPicker({
@@ -29,6 +27,10 @@ export function EffortPicker({
   value,
   resolved,
   onChange,
+  variant = "field",
+  disabled,
+  side,
+  allowDefault = true,
 }: {
   efforts: string[];
   /** Current level; empty string means the model's default. */
@@ -36,55 +38,48 @@ export function EffortPicker({
   /** The level "auto" resolved to for the latest turn, when known. */
   resolved?: string;
   onChange: (level: string) => void;
+  variant?: "field" | "ghost";
+  disabled?: boolean;
+  side?: "top" | "bottom";
+  /** Offer the model's own setting, as a choice that can still be made. */
+  allowDefault?: boolean;
 }): JSX.Element | null {
-  const [expanded, setExpanded] = useState(false);
   if (efforts.length === 0) return null;
   // Auto only makes sense for a model with a ladder to choose from.
-  const levels = efforts.includes(AUTO_EFFORT) ? efforts : [AUTO_EFFORT, ...efforts];
-
-  if (!expanded) {
-    return (
-      <button
-        type="button"
-        className="model-picker-collapsed"
-        onClick={() => setExpanded(true)}
-        aria-label="Change reasoning effort"
-      >
-        <span className="model-name">{effortLabel(value, resolved)}</span>
-        <span className="hint">
-          {value === AUTO_EFFORT ? "OMP picks the effort each turn" : "reasoning effort"}
-        </span>
-        <span className="spacer" />
-        <span className="chevron">▼</span>
-      </button>
-    );
-  }
-
-  const pick = (level: string) => {
-    onChange(level);
-    setExpanded(false);
-  };
-
+  const levels = efforts.filter((l) => l !== AUTO_EFFORT);
   return (
-    <div className="segmented">
-      <button type="button" className={`seg${value === "" ? " on" : ""}`} onClick={() => pick("")}>
-        default
-      </button>
-      {levels.map((lvl) => (
-        <button
-          type="button"
-          key={lvl}
-          className={`seg${value === lvl ? " on" : ""}`}
-          title={
-            lvl === AUTO_EFFORT
-              ? "OMP picks an effort each turn from how open-ended the request is"
-              : undefined
-          }
-          onClick={() => pick(lvl)}
-        >
-          {lvl}
-        </button>
-      ))}
-    </div>
+    <Select
+      label="Reasoning effort"
+      title="How long the model thinks before it answers"
+      variant={variant}
+      side={side}
+      disabled={disabled}
+      className="effort-select"
+      value={value || MODEL_DEFAULT}
+      onChange={(v) => onChange(v === MODEL_DEFAULT ? "" : v)}
+      options={[
+        ...(allowDefault
+          ? [{ value: MODEL_DEFAULT, label: "Default", description: "The model's own setting" }]
+          : []),
+        {
+          value: AUTO_EFFORT,
+          label: "Auto",
+          description: "OMP picks an effort each turn from how open-ended the request is",
+        },
+        ...levels.map((level, i) => ({
+          value: level,
+          label: effortName(level),
+          description:
+            level === PERSISTENT_EFFORT
+              ? "Can keep one request working for up to 24 hours, and bills for all of it"
+              : undefined,
+          separated: i === 0,
+        })),
+      ]}
+    >
+      {variant === "ghost" ? (
+        <span className="select-value">{value ? effortLabel(value, resolved) : "Effort"}</span>
+      ) : undefined}
+    </Select>
   );
 }

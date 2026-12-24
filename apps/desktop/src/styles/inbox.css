@@ -1,0 +1,356 @@
+/*
+ * Inbox. Only a request that can be answered here gets a surface; everything
+ * else is a plain row, so the page reads as a list and amber stays rare.
+ */
+
+.inbox {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.inbox-inner {
+  container: inbox / inline-size;
+  /* The transcript's measure, so rows and prose share their edges. */
+  width: min(100%, var(--measure));
+  margin: 0 auto;
+  padding: 10px 24px 48px;
+}
+
+.inbox-section + .inbox-section,
+.inbox-clear + .inbox-section {
+  margin-top: 26px;
+}
+.inbox-section-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  /* A plain row brings its own padding, a request's border does not. */
+  margin-bottom: 1px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  /* Whole pixels, here and below: icons blur or sink against text otherwise. */
+  line-height: 18px;
+}
+.inbox-count {
+  color: var(--text-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- rows --------------------------------------------------------------------- */
+
+.inbox-item {
+  /* Rows overhang the text column, so the hover fill has room to breathe. */
+  margin: 0 -12px;
+}
+.inbox-item + .inbox-item {
+  margin-top: 2px;
+}
+.inbox-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: var(--radius-lg);
+  transition: background 0.1s;
+}
+.inbox-row:not(.inert):hover {
+  background: var(--bg-hover);
+}
+/* A request has a fill already; there the button alone answers the pointer. */
+.inbox-item.waiting > .inbox-row:hover {
+  background: none;
+}
+/* Faint text loses its contrast on the hover fill. */
+.inbox-row:not(.inert):hover :is(.inbox-meta, .inbox-facts) {
+  color: var(--text-muted);
+}
+.inbox-item:focus-visible,
+.inbox-row:has(> .inbox-main .inbox-title:focus-visible) {
+  border-radius: var(--radius-lg);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.inbox-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 27%;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+.inbox-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* A lone title sits level with the tile; more text hangs from the top. */
+  align-content: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+}
+.inbox-line {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+.inbox-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 19px;
+}
+.inbox-title:focus-visible {
+  outline: none;
+}
+.inbox-meta {
+  display: flex;
+  align-items: baseline;
+  flex: none;
+  max-width: 45%;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.inbox-age {
+  flex: none;
+}
+.inbox-age::before {
+  content: "·";
+  margin: 0 5px;
+}
+.inbox-note {
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+.inbox-note.clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+/* The state opens the sentence instead of taking a column of its own. */
+.inbox-note > .row-status {
+  margin-right: 8px;
+  font-size: 13px;
+  vertical-align: top;
+}
+.inbox-facts {
+  margin-top: 3px;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.inbox-reviewed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+  vertical-align: top;
+}
+.inbox-error {
+  display: flex;
+  gap: 5px;
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+.inbox-error > svg {
+  margin-top: 2.5px;
+}
+.inbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 28px;
+}
+.inbox-actions > .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+/* Without a border the word itself has to meet the edge the other buttons share. */
+.inbox-actions > .btn-ghost {
+  margin-right: -9px;
+}
+.inbox-actions > .btn-ghost:hover:not(:disabled) {
+  background: none;
+}
+.inbox-row:hover > .inbox-actions > .btn-ghost {
+  color: var(--text);
+}
+
+/* --- requests ------------------------------------------------------------------ */
+
+/* Amber like the session's own dock, lighter because it lies on the bare canvas. */
+.inbox-item.waiting {
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--warn-soft) 60%, transparent);
+}
+.inbox-section-head + .inbox-item.waiting {
+  margin-top: 9px;
+}
+.inbox-item.waiting + .inbox-item {
+  margin-top: 10px;
+}
+.inbox-item.waiting > .inbox-row {
+  padding: 10px 11px;
+  border-radius: 13px;
+}
+.inbox-request {
+  margin: 0 11px;
+  padding: 10px 0 11px 40px;
+}
+.inbox-request + .inbox-request {
+  border-top: 1px solid var(--border);
+}
+.inbox-row + .inbox-request {
+  padding-top: 2px;
+}
+.inbox-ask {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.inbox-ask > svg {
+  margin-top: 2.5px;
+  color: var(--warn);
+}
+.inbox-ask-title {
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.inbox-ask-text {
+  padding-left: 23px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inbox-detail {
+  max-height: 160px;
+  overflow: auto;
+  margin-top: 7px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--bg-hover);
+  font-size: 12.5px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inbox-options {
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 7px;
+  font-size: 13px;
+}
+.inbox-reply {
+  margin-top: 8px;
+}
+.inbox-answers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+.inbox-answers > .deny {
+  margin-right: auto;
+}
+/* The engine writes these labels, so they can be any length. */
+.inbox-answers > .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 26px;
+  padding-block: 3px;
+  line-height: 18px;
+  white-space: normal;
+}
+
+/* --- all clear ------------------------------------------------------------------- */
+
+.inbox-clear {
+  padding: 15vh 0 36px;
+  text-align: center;
+}
+.inbox-clear-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.inbox-clear h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.inbox-clear p {
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+/* Beside an open inspector the column can be 290px: actions go under the text. */
+@container inbox (max-width: 480px) {
+  .inbox-item:is(.stopped, .finished) > .inbox-row,
+  .inbox-row.inert {
+    flex-wrap: wrap;
+  }
+  :is(.stopped, .finished) > .inbox-row > .inbox-main,
+  .inert > .inbox-main {
+    flex-basis: calc(100% - 40px);
+  }
+  :is(.stopped, .finished) > .inbox-row > .inbox-actions,
+  .inert > .inbox-actions {
+    flex-direction: row-reverse;
+    margin: -5px 0 0 40px;
+  }
+  .inbox-line {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .inbox-note.clamp {
+    -webkit-line-clamp: 5;
+  }
+  .inbox-title,
+  .inbox-meta {
+    max-width: 100%;
+  }
+  .inbox-request {
+    padding-left: 0;
+  }
+  /* Three answers never fit on a line; let each line fill up instead. */
+  .inbox-answers > .btn {
+    flex-grow: 1;
+  }
+  .inbox-answers > .deny {
+    margin-right: 0;
+  }
+}

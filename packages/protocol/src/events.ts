@@ -71,6 +71,8 @@ export interface AssistantMessageComplete extends EventBase {
   /** Final rendered text, authoritative over accumulated deltas. */
   text: string;
   thinking?: string;
+  /** How long the model reasoned, when OMP measured it. */
+  thinkingMs?: number;
   model?: string;
   /**
    * The model that actually served this message, when a router or gateway
@@ -113,14 +115,23 @@ export interface ToolStarted extends EventBase {
 export interface ToolUpdated extends EventBase {
   type: "tool.update";
   callId: string;
-  /** Incremental output (e.g. streaming shell stdout). */
-  outputDelta?: string;
+  /** Everything the tool has printed so far. Replaces earlier output, never appends. */
+  output?: string;
+  /** The command outlived its turn's wait and carries on in the background. */
+  background?: boolean;
 }
 
+/**
+ * A tool returned. A command that moved to the background ends twice: first
+ * with `background: true`, then again with its real result once it exits. The
+ * later event replaces the earlier one.
+ */
 export interface ToolCompleted extends EventBase {
   type: "tool.end";
   callId: string;
   ok: boolean;
+  /** Returned, but what it started is still running. `ok` is not a verdict yet. */
+  background?: boolean;
   /** Truncated for transport; the UI can request the full body. */
   output?: string;
   truncated?: boolean;
@@ -142,19 +153,81 @@ export interface OmpToolResult {
   isError?: boolean;
 }
 
+/** One file a tool touched, with the diff when OMP reported one. */
+export interface ToolFileChange {
+  path: string;
+  op: "create" | "update" | "delete" | "move";
+  /** Set for `move`. */
+  movedTo?: string;
+  additions: number;
+  deletions: number;
+  diff?: string;
+}
+
+/**
+ * A tool the agent ran as a shell command. OMP 19.1+ offers MCP servers and
+ * most built-in tools this way, so one bash call can hold several of them.
+ */
+export interface ToolCommand {
+  tool: string;
+  /** The MCP server, when the tool belongs to one. */
+  server?: string;
+  ok: boolean;
+}
+
 export type ToolDetail =
-  | { kind: "edit"; path: string; additions: number; deletions: number; diff?: string }
-  | { kind: "write"; path: string; bytes: number; created: boolean }
-  | { kind: "read"; path: string; lines: number }
-  | { kind: "search"; query: string; matches: number; files: number }
-  | { kind: "bash"; command: string; exitCode?: number }
+  | {
+      kind: "edit";
+      /** The first (usually only) file. */
+      path: string;
+      additions: number;
+      deletions: number;
+      diff?: string;
+      /** Every file, when the edit touched more than one. */
+      files?: ToolFileChange[];
+      /** Files changed beyond those listed in `files`. */
+      filesOmitted?: number;
+    }
+  | { kind: "write"; path: string; bytes: number; created?: boolean }
+  | { kind: "read"; path: string; lines?: number }
+  | { kind: "search"; query: string; matches?: number; files?: number }
+  | {
+      kind: "bash";
+      command: string;
+      exitCode?: number;
+      toolCommands?: ToolCommand[];
+      changes?: ToolFileChange[];
+      /** Files changed beyond those listed in `changes`. */
+      changesOmitted?: number;
+    }
   | { kind: "other" };
+
+// --- background work -------------------------------------------------------
+
+/** A command or task the agent left running, such as a dev server. */
+export interface BackgroundJob {
+  id: string;
+  kind: "command" | "task" | "other";
+  /** One line naming the job: the command itself, or the task's label. */
+  label: string;
+  startedAt: string;
+  /** The run waits for this job before it can finish. False for dev servers. */
+  holdsRun: boolean;
+}
+
+/** Full snapshot of what is still running. Sent whenever the set changes. */
+export interface JobsUpdated extends EventBase {
+  type: "jobs.update";
+  jobs: BackgroundJob[];
+}
 
 // --- approvals -------------------------------------------------------------
 
 export interface ApprovalRequested extends EventBase {
   type: "approval.request";
   approvalId: string;
+  /** The tool call this is about, when OMP says. */
+  callId?: string;
   toolName: string;
   /** Human-readable summary of what is about to happen. */
   summary: string;
@@ -292,6 +365,13 @@ export interface FastModeChanged extends EventBase {
   enabled: boolean;
   /** The tier is actually realized on the wire for the current model. */
   active: boolean;
+  /** The current model has a priority tier at all. */
+  available?: boolean;
+  /**
+   * The provider has both a subscription login and an API key. OMP falls back
+   * to the key when the plan does not include the tier, which bills per token.
+   */
+  mayUseApiKey?: boolean;
 }
 
 export interface SlowModeChanged extends EventBase {
@@ -389,7 +469,9 @@ export interface ExtensionUIRequested extends EventBase {
     | {
         kind: "select";
         title: string;
-        options: Array<{ id: string; label: string }>;
+        /** Paragraphs under the title, plain text. */
+        message?: string;
+        options: Array<{ id: string; label: string; description?: string; danger?: boolean }>;
         multi: boolean;
       }
     | { kind: "input"; title: string; placeholder?: string; secret?: boolean }
@@ -416,6 +498,7 @@ export type ProductEvent =
   | ToolStarted
   | ToolUpdated
   | ToolCompleted
+  | JobsUpdated
   | ApprovalRequested
   | ApprovalResolved
   | AdvisorStateChanged

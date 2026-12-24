@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.10.0
+
+**A new look**
+
+- **Every screen has been redesigned**, taking its cues from
+  [T3 Code](https://github.com/pingdotgg/t3code): quiet neutral surfaces, one accent, proper
+  icons, and colour used only where it means something. Light and dark are designed together, and
+  Settings now lets you pick light, dark or match the system.
+- **Start from a prompt.** The home screen is now a composer. Pick the folder, preset and
+  workspace right under it, type, and go. The full new-session form is still there under More
+  options.
+- **The composer holds every control for the session**: model, effort, approval, preset, reviewers
+  and run options, with a searchable model picker that groups by provider and keeps your
+  favourites on top.
+- **The transcript reads as a conversation.** Consecutive tool calls fold into one line such as
+  "Ran 3 commands, edited store.ts", finished work collapses to "Worked for 3m", and the answer
+  comes first with its changed files and recorded runs beneath it. One line at the end shows what
+  the agent is doing now.
+- **Approvals and questions dock above the composer**, so they are always in reach however far you
+  have scrolled, and the tool call they hold up says so.
+- **Your provider limits sit in the sidebar**, closest to running out first.
+
+**OMP 19.8.14**
+
+- **Updated the embedded OMP from 19.0.1 to 19.8.14.** New models include Claude Opus 5.6 (OMP's
+  new Anthropic default), Claude Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Neon,
+  Gemini Helium, K3.2 Flash, GLM-5.4, MiniMax-M4 and Muse Glimmer 1.5. New providers include
+  Google AI Ultra, Kimi Code Global, Sarvam, Verda and NeuralWatt.
+- **Background commands have their own strip.** A dev server or a long test run the agent left
+  going is listed above the composer with how long it has been running and a Stop button. A dev
+  server no longer keeps a finished task open.
+- **Command cards show what a command really did**: the files it changed, with diffs, and any tools
+  it called, such as an MCP server used from the shell.
+- **Slash commands work.** `/compact`, `/context`, `/usage`, `/todo`, `/reload`, `/rename`,
+  `/model`, `/fast` and `/slow` now run instead of being sent to the model as text, `/skill:<name>`
+  loads that skill, and the menu groups commands, skills and extensions.
+- **Reasoning shows how long it took**, in old sessions too.
+- **The MCP panel lists each server's tools**, shows why one failed, and can restart it.
+- **Fast mode says when it may bill an API key**, and is only offered on models that have it.
+
+**Fixed**
+
+- **Questions from the agent appear.** Its `ask` tool could wait for an answer without the question
+  ever reaching the app.
+- **A provider error ends the turn as failed, with the reason.** It used to look finished.
+- **Your own `tools.approval` rules hold in every mode.** A tool you set to ask now asks under Full
+  access too, and Auto edits asks before it deletes or renames a file.
+- **Nothing you typed gets lost.** Text and attachments stay when a session fails to start or a
+  message fails to send, and when you open Settings, switch pages or wake a sleeping session.
+- **Restarting the engine leaves finished sessions as they were.** They sleep until your next
+  message instead of being marked as interrupted. Stopping a turn no longer restarts its session,
+  so a dev server it left running stays up.
+- **The Changes panel shows staged and unstaged edits together**, with line counts that add up.
+- **Forking a session makes one copy.** It could leave a second one in the list.
+- **A sign-in that waits for the browser can be cancelled.**
+- **Reopening a session whose model is gone works**, and says which model it uses instead.
+- **Committing from main always starts a new branch**, also where the repository's default branch is
+  another one.
+- **Menus work from the keyboard**: arrows, Enter and Escape, with the focus back where it was. Enter
+  no longer sends a message while you are still composing Japanese, Chinese or Korean.
+
+**Changes to know about**
+
+- **The Gemini CLI, Google Antigravity and Factory Droid sign-ins are gone from OMP.** Presets
+  that used their models are marked, and will not start until you choose another. Google plans now
+  sign in through Google AI Ultra; the Antigravity CLI provider is still there.
+- **`KIMI_API_KEY` now means Kimi Code only.** Moonshot's API needs `MOONSHOT_API_KEY`.
+
 ## 0.9.1
 
 - **First published build of the 0.9 line.** 0.9.0 was tagged but never built: GitHub had retired

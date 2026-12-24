@@ -1,0 +1,749 @@
+/* Settings page, provider list and preset form. The last two also appear in
+   first-run setup and in the home screen's dialog, so they stand on their own. */
+
+.settings {
+  container: settings / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.settings-inner {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 680px);
+  justify-content: center;
+  gap: 48px;
+  padding: 0 24px;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: grid;
+  gap: 2px;
+  padding: 22px 0 24px;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: 13.5px;
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.settings-nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.settings-nav-item.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.settings-nav-item .dot {
+  margin-left: auto;
+}
+.settings-nav-item .dot.update {
+  background: var(--accent);
+}
+.settings-body {
+  min-width: 0;
+  padding: 22px 0 64px;
+}
+
+/* Too narrow for a side column: the sections become a strip on top. */
+@container settings (max-width: 760px) {
+  .settings-inner {
+    display: block;
+  }
+  .settings-nav {
+    z-index: 4;
+    display: flex;
+    padding: 4px 0 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .settings-nav-item {
+    flex: none;
+    gap: 7px;
+    height: 30px;
+  }
+  .settings-body {
+    padding-bottom: 40px;
+  }
+}
+@container settings (max-width: 580px) {
+  .settings-nav-item > svg {
+    display: none;
+  }
+}
+
+/* --- headings, groups, rows ----------------------------------------------------- */
+
+.set-head {
+  margin-bottom: 24px;
+}
+.set-head-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+.set-head-row > h2 {
+  flex: 1;
+  min-width: 0;
+}
+.set-head h2,
+.set-about h2 {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 32px;
+  letter-spacing: -0.017em;
+}
+.set-head p,
+.set-note {
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+/* Under the buttons, not beside them: a description squeezed into half the
+   column is the first thing to wrap badly in a small window. */
+.set-head p {
+  max-width: 620px;
+  margin-top: 4px;
+}
+.set-refreshing > svg {
+  animation: spin 0.6s linear infinite;
+}
+.set-editor:focus-visible {
+  outline: none;
+}
+.set-session {
+  color: var(--text);
+}
+.set-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin: -4px 0 6px -6px;
+  padding: 0 9px 0 5px;
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-size: 13px;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.set-back:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.set-back + .set-head {
+  margin-bottom: 18px;
+}
+
+.set-group + .set-group {
+  margin-top: 28px;
+}
+.set-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0 0 9px;
+}
+.set-group-head h3 {
+  font-size: 13px;
+  font-weight: 550;
+}
+.set-group-head p {
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.set-rows {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.set-rows > * + * {
+  border-top: 1px solid var(--border);
+}
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 11px 16px;
+}
+.set-row-text {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+.set-row-label {
+  display: block;
+  font-size: 13.5px;
+  line-height: 19px;
+}
+.set-row-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.set-row-error {
+  display: block;
+  margin-top: 2px;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.set-fact {
+  justify-content: space-between;
+  min-height: 40px;
+  padding-block: 4px;
+}
+.set-fact .set-row-label {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.set-fact-value {
+  font-size: 13px;
+}
+/* No visible edge, so line its label up with the column instead. */
+.set-row .btn-ghost:last-child {
+  margin-right: -9px;
+}
+.set-theme {
+  flex: none;
+  flex-wrap: nowrap;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+.set-theme .seg {
+  gap: 6px;
+}
+.set-banner {
+  margin-bottom: 20px;
+}
+
+/* --- presets ------------------------------------------------------------------------- */
+
+.set-preset {
+  padding-block: 13px;
+}
+.set-preset-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 20px;
+}
+.set-crew,
+.set-crew-part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.set-crew {
+  margin-top: 8px;
+}
+/* Blue is the primary agent, teal its advisors, as on the home screen. */
+.set-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.set-agent.advisor {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.set-agent.gone {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.set-agent-detail {
+  flex: none;
+  opacity: 0.8;
+}
+.set-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.set-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.set-delete:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+@container settings (max-width: 640px) {
+  .set-preset {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
+/* --- providers ----------------------------------------------------------------------- */
+
+.set-head:has(+ .set-providers) {
+  margin-bottom: 2px;
+}
+.set-providers {
+  container: providers / inline-size;
+}
+.set-note {
+  margin-bottom: 18px;
+}
+.set-search {
+  margin-bottom: 24px;
+}
+.set-search > .input {
+  padding-right: 34px;
+}
+.set-search > .icon-btn {
+  position: absolute;
+  right: 4px;
+}
+.set-providers > .banner {
+  margin-bottom: 20px;
+}
+.set-provider > .set-row {
+  gap: 14px;
+  min-height: 46px;
+  padding-block: 6px;
+}
+/* Both icon sizes stand in one 20px column, so every name starts level. */
+.set-provider:not(.known) > .set-row > .provider-icon {
+  margin: 0 2px;
+}
+.set-provider.known > .set-row {
+  min-height: 60px;
+  padding-block: 10px;
+}
+.set-provider .set-actions > .btn:not(.btn-ghost) {
+  min-width: 74px;
+}
+.set-provider .set-actions > .set-key-btn {
+  min-width: 104px;
+}
+/* One line per provider still to add: these lists run to dozens. */
+.set-provider:not(.known, .paused) .set-row-text {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+.set-provider:not(.known, .paused) .set-row-hint {
+  flex: none;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.set-provider-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+/* On the first line, also when the text wraps. */
+.set-provider-state > .dot {
+  margin-top: 6px;
+}
+.set-provider-state.warn {
+  color: var(--warn);
+}
+.set-auth {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px 14px 50px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.set-auth.row {
+  display: flex;
+}
+.banner .set-auth {
+  padding: 0;
+}
+.set-auth-notice {
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.set-auth-notice.risk {
+  position: relative;
+  padding-left: 22px;
+}
+.set-auth-notice.risk > svg {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  color: var(--warn);
+}
+.set-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 3px;
+  padding-left: 8px;
+  border-radius: 7px;
+  background: var(--bg-active);
+  vertical-align: middle;
+}
+.set-code > code {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.set-result {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px 13px 50px;
+  color: var(--ok);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.set-providers > .set-result {
+  margin-bottom: 20px;
+  padding: 0;
+}
+.set-result > svg {
+  margin-top: 2px;
+}
+.set-result.failed {
+  color: var(--danger);
+}
+.set-result p {
+  margin-top: 4px;
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+/* Three buttons leave the text no room in a small window. */
+@container providers (max-width: 620px) {
+  .set-provider > .set-row:has(.set-actions > :nth-child(3)) {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .set-provider > .set-row:has(.set-actions > :nth-child(3)) > .set-row-text {
+    flex-basis: calc(100% - 34px);
+  }
+  .set-actions:has(> :nth-child(3)) {
+    flex-direction: row-reverse;
+    margin-left: 34px;
+  }
+}
+
+/* --- mcp ----------------------------------------------------------------------------- */
+
+.set-disclose > svg {
+  transition: transform 0.15s var(--ease);
+}
+.set-disclose[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.set-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0 16px 14px;
+  list-style: none;
+  animation: fade-in 0.14s;
+}
+.set-tools > li {
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* --- engine, about --------------------------------------------------------------------- */
+
+.set-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+.set-table th,
+.set-table td {
+  height: 40px;
+  padding: 0 16px 0 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.set-table th {
+  height: 34px;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+.set-table tbody tr {
+  border-top: 1px solid var(--border);
+}
+.set-table :is(th, td):first-child {
+  width: 46%;
+  padding-left: 16px;
+}
+.set-table td + td {
+  color: var(--text-muted);
+}
+.set-table :is(th, td).num {
+  text-align: right;
+}
+
+.set-about {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 4px 0 16px;
+  color: var(--text-muted);
+}
+.set-about h2 {
+  color: var(--text);
+  line-height: 26px;
+}
+.set-about p {
+  font-size: 13px;
+}
+.set-about-text {
+  margin-bottom: 28px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* --- preset form ------------------------------------------------------------------------- */
+
+.preset-form {
+  container: preset-form / inline-size;
+}
+.preset-form .field {
+  margin: 0;
+}
+.pf-note {
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.pf-part {
+  margin-top: 26px;
+}
+.pf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin-bottom: 10px;
+}
+.preset-form .pf-head h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.pf-head .pf-primary {
+  background: var(--accent);
+}
+.pf-pair {
+  display: grid;
+  align-items: start;
+  gap: 10px;
+}
+.pf-pair.two {
+  grid-template-columns: minmax(0, 1fr) 148px;
+}
+.pf-pair > * {
+  min-width: 0;
+}
+.pf-pair .field > span:first-child {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.pf-options,
+.pf-advisors {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.pf-options {
+  margin-top: 14px;
+}
+.pf-options > * + *,
+.pf-advisors > * + * {
+  border-top: 1px solid var(--border);
+}
+.pf-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 11px;
+}
+.pf-option > svg {
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+.pf-option-text {
+  flex: 1;
+  min-width: 0;
+}
+.pf-option-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19px;
+}
+.pf-option-hint {
+  display: block;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.pf-advisor {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+.pf-advisor-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pf-advisor-head > .input {
+  font-weight: 550;
+}
+.pf-advisor-head input[role="switch"]:checked {
+  background: var(--teal);
+}
+.pf-advisor.off > :not(.pf-advisor-head),
+.pf-advisor.off .pf-advisor-head > .input {
+  opacity: 0.55;
+}
+.pf-remove {
+  margin: 0 -6px 0 -4px;
+}
+.pf-remove:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+/* Same row as in the new-session sheet. */
+.pf-add {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 42px;
+  padding: 0 14px;
+  color: var(--text-muted);
+  font-size: 13px;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.pf-add:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+/* The list clips its corners, and with them an outer ring. */
+.pf-add:focus-visible {
+  outline-offset: -3px;
+  border-radius: 10px;
+}
+.pf-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+/* A field reached by Tab, or just added, must not stop under the footer. */
+.settings:has(.pf-foot),
+.preset-dialog {
+  scroll-padding: 56px 0 96px;
+}
+/* The form is taller than a small window; keep Save in reach. */
+.settings .pf-foot,
+.preset-dialog .pf-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+/* The form dissolves into the footer instead of being cut by it. */
+.settings .pf-foot::before,
+.preset-dialog .pf-foot::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 calc(100% + 1px);
+  height: 20px;
+  background: linear-gradient(to top, var(--bg), transparent);
+  pointer-events: none;
+}
+.preset-dialog .pf-foot::before {
+  background: linear-gradient(to top, var(--bg-raised), transparent);
+}
+/* A dialog pads its bottom edge, and sticky stops short of padding. */
+.modal.preset-dialog {
+  width: min(600px, 100%);
+  padding-bottom: 0;
+}
+.preset-dialog .pf-foot {
+  margin: 22px -22px 0;
+  padding: 14px 22px;
+  background: var(--bg-raised);
+}
+.preset-dialog > h2 {
+  margin-bottom: 16px;
+}
+@container preset-form (max-width: 440px) {
+  .pf-pair.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

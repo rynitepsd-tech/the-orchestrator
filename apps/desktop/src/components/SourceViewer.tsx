@@ -1,6 +1,11 @@
 import type { SessionSource } from "@orchestrator/protocol";
 import { type JSX, useEffect, useRef, useState } from "react";
+import { projectDisplayName } from "../lib/prefs";
+import { useStore } from "../store";
+import { AlertIcon, CheckIcon, CloseIcon, CopyIcon } from "./icons";
 import { Markdown } from "./Markdown";
+import { Modal } from "./ui/Modal";
+import { ProjectTile } from "./ui/marks";
 
 /** Reading a source never switches OMP branches or starts a model run. */
 export function SourceViewer({
@@ -12,100 +17,85 @@ export function SourceViewer({
   onClose: () => void;
   onOpenConversation: () => Promise<void>;
 }): JSX.Element {
-  const dialog = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    dialog.current?.focus();
-    return () => previous?.focus();
-  }, []);
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const aliases = useStore((s) => s.prefs.projectAliases);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const { hit } = source;
+  const project = projectDisplayName(hit.projectPath, aliases);
 
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div
-        ref={dialog}
-        className="modal source-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="source-title"
-        tabIndex={-1}
-        onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            onClose();
-          }
-          if (e.key !== "Tab") return;
-          const focusable = dialog.current?.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), a[href], [tabindex="0"]',
-          );
-          if (!focusable?.length) {
-            e.preventDefault();
-            return;
-          }
-          const first = focusable[0];
-          const last = focusable[focusable.length - 1];
-          if (
-            e.shiftKey &&
-            (document.activeElement === first || document.activeElement === dialog.current)
-          ) {
-            e.preventDefault();
-            last.focus();
-          } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }}
-      >
-        <div className="modal-head">
-          <div className="row">
-            <h3 id="source-title">{source.hit.title}</h3>
-            <span className="spacer" />
-            <button className="btn btn-ghost" onClick={onClose}>
-              Close
-            </button>
-          </div>
-          <p className="hint">
-            {source.hit.role === "user" ? "User message" : "Assistant message"}
-            {source.hit.at ? ` · ${new Date(source.hit.at).toLocaleString()}` : ""}
-            {" · Historical source, not a new answer"}
+    <Modal label={`Saved message from ${hit.title}`} className="srcview" onClose={onClose}>
+      <header className="srcview-head">
+        <div className="srcview-text">
+          <h2>{hit.title}</h2>
+          <p className="srcview-meta">
+            <ProjectTile path={hit.projectPath} name={project} size={16} />
+            <span>{project}</span>
+            <span>{hit.role === "user" ? "Your message" : "Assistant message"}</span>
+            {hit.at && (
+              <span>
+                {new Date(hit.at).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
+              </span>
+            )}
           </p>
         </div>
-        <div className="source-content modal-body">
-          <Markdown text={source.text} projectPath={source.hit.projectPath} />
-          {error && (
-            <p className="banner" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <div className="row modal-foot">
-          <span className="hint">Entry {source.hit.entryId}</span>
-          <span className="spacer" />
-          <button
-            className="btn"
-            onClick={() => {
-              void navigator.clipboard.writeText(source.text).catch((e) => setError(String(e)));
-            }}
-          >
-            Copy source
-          </button>
-          <button
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              setError(undefined);
-              void onOpenConversation()
-                .catch((e) => setError(String(e)))
-                .finally(() => setBusy(false));
-            }}
-          >
-            {busy ? "Opening…" : "Open conversation"}
-          </button>
-        </div>
+        <button type="button" className="icon-btn" title="Close" onClick={onClose}>
+          <CloseIcon size={16} />
+        </button>
+      </header>
+      <div className="srcview-body selectable">
+        <Markdown text={source.text} projectPath={hit.projectPath} />
       </div>
-    </div>
+      {error && (
+        <div className="banner" role="alert">
+          <AlertIcon size={15} />
+          <div className="banner-body">{error}</div>
+        </div>
+      )}
+      <footer className="srcview-foot">
+        <span className="hint" title={`Entry ${hit.entryId}`}>
+          From a saved conversation, not a new answer
+        </span>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            void navigator.clipboard.writeText(source.text).then(
+              () => {
+                setCopied(true);
+                setError(undefined);
+                clearTimeout(timer.current);
+                timer.current = setTimeout(() => setCopied(false), 1500);
+              },
+              (e) => setError(String(e)),
+            );
+          }}
+        >
+          {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+          <span role="status">{copied ? "Copied" : "Copy"}</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setError(undefined);
+            void onOpenConversation()
+              .catch((e) => setError(String(e)))
+              .finally(() => setBusy(false));
+          }}
+        >
+          {busy ? "Opening…" : "Open conversation"}
+        </button>
+      </footer>
+    </Modal>
   );
 }

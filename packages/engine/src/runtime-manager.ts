@@ -21,15 +21,18 @@ import {
   listDisabledProviderCauses,
   listModels,
   listProviders,
+  loginNotice,
   newModelRegistry,
+  type OAuthLoginIdentity,
   oauthLogin,
   ompAgentDir,
   openAuthStorage,
   providerAuthHealth,
+  providerDisplayName,
   readSessionFileUsage,
   relocateProjectSessions,
-  removeCredentials,
   type SessionFileUsage,
+  signOutProvider,
   storeApiKey,
   workspaceForPath,
   workspaceForSession,
@@ -41,11 +44,17 @@ import type {
   ProductEvent,
   ProviderInfo,
   ProviderQuota,
+  ResponsePayloads,
   SessionLaunchConfig,
   SessionSummary,
   UsageBreakdown,
 } from "@orchestrator/protocol";
-import { type AuthLifecycleEvent, createLoginController, type LoginController } from "./auth-login";
+import {
+  type AuthLifecycleEvent,
+  createLoginController,
+  type LoginController,
+  SIGN_IN_CANCELLED,
+} from "./auth-login";
 import { appSupportDir, logger } from "./logging";
 import { UsageIndex } from "./usage-index";
 import { type TestProvider, type WorkerSpawnEnv, WorkerSupervisor } from "./worker/supervisor";
@@ -154,12 +163,13 @@ export class RuntimeManager {
 
   async providers(): Promise<ProviderInfo[]> {
     const out = listProviders(await this.models(), this.#authStorage as never);
-    // Attach tombstone causes so an auto-disabled sign-in (expired OAuth
-    // grant) reads as "sign-in expired" in the UI, not "never connected".
+    // Say why a stored login does not work (its grant expired, or this app
+    // cannot open it), so the UI does not call the provider never connected.
+    // Not for a paused provider: signing in again would change nothing there.
     try {
-      const causes = await listDisabledProviderCauses(this.#authStorage as never);
+      const causes = await listDisabledProviderCauses(this.#authStorage as never, this.#agentDir);
       for (const p of out) {
-        if (!p.authenticated && causes.has(p.name)) p.disabledCause = causes.get(p.name);
+        if (!p.authenticated && !p.pausedReason) p.disabledCause = causes.get(p.name);
       }
     } catch {
       /* tombstones are advisory; the list itself must never fail over them */
@@ -167,83 +177,9 @@ export class RuntimeManager {
     return out;
   }
 
-  /**
-   * Provider subscription/quota.
-   *
-   * Only what OMP itself reports. Providers without a usage endpoint come back
-   * with `unavailableReason` so the UI says so plainly instead of showing 0%.
-   */
+  /** Provider subscription/quota, only what OMP itself reports. */
   async quotas(): Promise<ProviderQuota[]> {
-    const raw = await fetchProviderQuotas(this.#authStorage as never);
-    const now = new Date().toISOString();
-    const out: ProviderQuota[] = [];
-
-    for (const r of raw as any[]) {
-      const windows: ProviderQuota["windows"] = [];
-      const candidates = Array.isArray(r?.limits)
-        ? r.limits
-        : Array.isArray(r?.windows)
-          ? r.windows
-          : [];
-      for (const w of candidates) {
-        // OMP's UsageLimit nests quantities under `amount` and the reset
-        // timestamp under `window` (pi-ai usage.ts). Read those first; the
-        // flat fallbacks keep older/foreign report shapes working.
-        const amount = (w?.amount ?? {}) as Record<string, unknown>;
-        const used = numOrUndef(amount.used ?? w?.used ?? w?.utilization ?? w?.consumed);
-        const limit = numOrUndef(amount.limit ?? w?.limit ?? w?.max ?? w?.total);
-
-        // Fraction precedence mirrors pi-ai's resolveUsedFraction: explicit
-        // fraction > used/limit > percent-unit used > inverted remaining.
-        // A fraction above 1 is genuine overage — never rescale it.
-        let fraction = numOrUndef(amount.usedFraction);
-        if (fraction === undefined && used !== undefined && limit) fraction = used / limit;
-        if (fraction === undefined && amount.unit === "percent" && used !== undefined) {
-          fraction = used / 100;
-        }
-        if (fraction === undefined) {
-          const remaining = numOrUndef(amount.remainingFraction);
-          if (remaining !== undefined) fraction = Math.max(0, 1 - remaining);
-        }
-        if (fraction === undefined) {
-          // Legacy flat shapes reported percent as 0..100.
-          let legacy = numOrUndef(w?.fraction ?? w?.percent);
-          if (legacy !== undefined && legacy > 1) legacy = legacy / 100;
-          fraction = legacy;
-        }
-
-        const resetsMs = numOrUndef(w?.window?.resetsAt ?? w?.resetsAt);
-        const scope = (w?.scope ?? {}) as Record<string, unknown>;
-        const label = String(w?.label ?? w?.window?.label ?? w?.name ?? "usage");
-        windows.push({
-          // Codex reports spark/primary/secondary buckets that all carry the
-          // same label; without upstream's id they collapse onto one row.
-          id: String(w?.id ?? (scope.tier ? `${label}:${String(scope.tier)}` : label)),
-          label,
-          fraction,
-          used,
-          limit,
-          resetsAt: resetsMs !== undefined ? new Date(resetsMs).toISOString() : undefined,
-        });
-      }
-      const fetchedMs = numOrUndef(r?.fetchedAt);
-      // pi-ai's UsageReport has no `accountLabel`: identity lives in the
-      // report metadata, or failing that on each limit's scope. Reading the
-      // field that does not exist left every report of a multi-account
-      // provider (Codex, precisely) labelled identically and keyed identically.
-      const meta = (r?.metadata ?? {}) as Record<string, unknown>;
-      const scopeAccount = candidates.find((w: any) => w?.scope?.accountId)?.scope?.accountId;
-      const account = meta.email ?? meta.accountId ?? scopeAccount;
-      out.push({
-        provider: String(r?.provider ?? r?.name ?? "unknown"),
-        accountLabel: account ? String(account) : undefined,
-        windows,
-        fetchedAt: fetchedMs !== undefined ? new Date(fetchedMs).toISOString() : now,
-        unavailableReason:
-          windows.length === 0 ? "Usage limit not reported by provider" : undefined,
-      });
-    }
-    return out;
+    return fetchProviderQuotas(this.#authStorage as never);
   }
 
   // -------------------------------------------------------------------------
@@ -288,6 +224,8 @@ export class RuntimeManager {
 
   /** Login controllers with outstanding UI prompts, keyed by promptId. */
   readonly #loginControllers = new Map<string, LoginController>();
+  /** The sign-in under way for each provider. */
+  readonly #logins = new Map<string, LoginController>();
 
   /**
    * Sign-in through OMP's own flow (AuthStorage.login, pi-ai).
@@ -306,7 +244,7 @@ export class RuntimeManager {
     provider: string,
     emitLifecycle: (e: AuthLifecycleEvent) => void,
     apiKey?: string,
-  ): Promise<{ ok: boolean; message?: string; requiresBrowser?: string }> {
+  ): Promise<ResponsePayloads["providers.login"]> {
     const auth: any = this.#authStorage;
     try {
       if (apiKey !== undefined) {
@@ -345,31 +283,49 @@ export class RuntimeManager {
         }
         emitLifecycle(e);
       });
+      this.#logins.set(provider, controller);
       try {
-        const loginPromise: Promise<any> = login(provider, controller.ctrl) as Promise<any>;
+        const loginPromise = login(provider, controller.ctrl) as Promise<
+          OAuthLoginIdentity | undefined
+        >;
         // When `failure` wins the race, OMP's own rejection is a wrapped
         // cancellation — observe it so it never surfaces as unhandled.
         loginPromise.catch(() => {});
         const identity = await Promise.race([loginPromise, controller.failure]);
         await this.#afterCredentialChange();
         emitLifecycle({ type: "engine.auth", provider, status: "done" });
+        if (identity?.accessOff) {
+          // The login is stored but serves nothing, so what the provider does
+          // with prompts is not the thing to read now.
+          return {
+            ok: true,
+            message: `Signed in to ${providerDisplayName(provider)}, but the permission to use its models was not given. Sign in again and allow it.`,
+          };
+        }
         return {
           ok: true,
-          message: identity
-            ? `Connected as ${String(identity?.label ?? identity?.email ?? provider)}`
-            : "Connected.",
+          message: identity?.email ? `Connected as ${identity.email}.` : "Connected.",
+          notice: loginNotice(provider),
         };
+      } catch (e) {
+        throw new Error(controller.scrub(String((e as Error)?.message ?? e)));
       } finally {
         for (const [id, c] of this.#loginControllers) {
           if (c === controller) this.#loginControllers.delete(id);
         }
+        if (this.#logins.get(provider) === controller) this.#logins.delete(provider);
       }
     } catch (e) {
       const message = String((e as Error)?.message ?? e);
       emitLifecycle({ type: "engine.auth", provider, status: "failed", message });
-      throw Object.assign(new Error(`Sign-in with ${provider} failed: ${message}`), {
-        kind: "auth",
-      });
+      throw Object.assign(
+        new Error(
+          message === SIGN_IN_CANCELLED
+            ? message
+            : `Sign-in with ${providerDisplayName(provider)} failed: ${message}`,
+        ),
+        { kind: "auth" },
+      );
     }
   }
 
@@ -381,18 +337,25 @@ export class RuntimeManager {
     return controller.answerPrompt(promptId, answer, cancel);
   }
 
+  /** Stop a sign-in that is under way. False when there is none. */
+  cancelLogin(provider: string): boolean {
+    const controller = this.#logins.get(provider);
+    controller?.cancel();
+    return controller !== undefined;
+  }
+
   /**
-   * Remove a provider's stored credentials through OMP's own store.
+   * Sign a provider out through OMP's own store.
    *
    * The store is shared with the CLI, so this signs out `omp` too — the UI
    * says so before asking. Credentials supplied by environment variables are
    * not stored and survive removal; the message reports that honestly instead
    * of pretending the provider is gone.
    */
-  async logout(provider: string): Promise<{ ok: boolean; message?: string }> {
-    const auth: any = this.#authStorage;
+  async logout(provider: string): Promise<ResponsePayloads["providers.logout"]> {
+    let signOutError: string | undefined;
     try {
-      await removeCredentials(auth, provider);
+      ({ signOutError } = await signOutProvider(this.#authStorage as never, provider));
     } catch (e) {
       if (!(e instanceof AuthApiUnavailableError)) throw e;
       throw Object.assign(
@@ -404,11 +367,17 @@ export class RuntimeManager {
     }
     await this.#afterCredentialChange();
     const still = (await this.providers()).find((p) => p.name === provider);
+    const name = still?.displayName ?? provider;
+    const removed = still?.authenticated
+      ? `Stored credentials removed, but ${name} is still configured via ${still.credentialSource ?? "the environment"}.`
+      : `Disconnected ${name}.`;
+    if (signOutError === undefined) return { ok: true, message: removed };
+    logger.warn("auth", `${provider} did not confirm the sign-out`, { reason: signOutError });
     return {
       ok: true,
-      message: still?.authenticated
-        ? `Stored credentials removed, but ${provider} is still configured via ${still.credentialSource ?? "the environment"}.`
-        : `Disconnected ${provider}.`,
+      message: `${removed} ${name} did not confirm the sign-out, so it may still list this app as connected.${
+        still?.manageUrl ? ` Check at ${still.manageUrl}` : ""
+      }`,
     };
   }
 
@@ -456,17 +425,28 @@ export class RuntimeManager {
       if (!exempt.has(provider)) providers.add(provider);
     }
     for (const provider of providers) {
-      const health = await providerAuthHealth(this.#authStorage as never, provider);
+      const health = await providerAuthHealth(this.#authStorage as never, provider, this.#agentDir);
       if (health.usable) continue;
+      const name = providerDisplayName(provider);
+      if (health.pausedReason) {
+        // Signing in again would not help, so do not send anyone to do it.
+        throw Object.assign(
+          new Error(
+            `${name} is switched off: ${health.pausedReason} Choose a model from another provider.`,
+          ),
+          { kind: "auth", provider },
+        );
+      }
       const expired = /expired|refresh|revoked/i.test(health.disabledCause ?? "");
       throw Object.assign(
         new Error(
           `${
-            expired
-              ? `Your ${provider} sign-in has expired.`
-              : `${provider} has no usable credentials.`
+            expired ? `Your ${name} sign-in has expired.` : `${name} has no usable credentials.`
           } ${action} is blocked so requests cannot silently bill API credits. ` +
-            `Reconnect ${provider} in Settings → Providers (or \`omp login ${provider}\`), then try again.`,
+            // A terminal sign-in would be stored in the same form again.
+            `Reconnect ${name} in Settings → Providers${
+              health.sealed ? "" : ` (or \`omp login ${provider}\`)`
+            }, then try again.`,
         ),
         {
           kind: "auth",
@@ -738,10 +718,6 @@ export class RuntimeManager {
   workerStats(): ReturnType<WorkerSupervisor["workerStats"]> {
     return this.#supervisor.workerStats();
   }
-}
-
-function numOrUndef(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
 /**

@@ -1,0 +1,640 @@
+/* Composer, what docks on it, and the home screen built around it. */
+
+.composer-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+  padding: 0 24px 16px;
+}
+.composer {
+  position: relative;
+  width: min(100%, calc(var(--measure) - 24px));
+}
+.composer-card {
+  container: composer / inline-size;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-composer);
+  transition: border-color 0.15s;
+}
+.composer-card:focus-within {
+  /* It is focused nearly always; a coloured ring would be permanent noise. */
+  border-color: color-mix(in srgb, var(--text) 26%, transparent);
+}
+.composer-card.drag-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-raised));
+}
+.composer-card > .attachment-row {
+  padding: 12px 14px 0;
+}
+.composer-input {
+  display: block;
+  width: 100%;
+  padding: 14px 16px 6px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 14.5px;
+  line-height: 1.5;
+  resize: none;
+}
+.composer-input:focus-visible {
+  outline: none;
+}
+.composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 8px 8px;
+}
+.composer-controls .select-ghost {
+  font-size: 13px;
+}
+.preset-select {
+  max-width: 150px;
+}
+.model-btn {
+  max-width: 190px;
+}
+.approval-select.full {
+  color: var(--warn);
+}
+.approval-select.full .select-icon {
+  color: inherit;
+}
+.run-options {
+  gap: 9px;
+}
+.run-options.on {
+  color: var(--accent-text);
+}
+.run-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 130px;
+}
+.run-flag .ctl-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue-btn {
+  margin: 0 4px;
+}
+.send-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  transition:
+    background 0.12s,
+    opacity 0.12s,
+    transform 0.1s var(--ease);
+}
+.send-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.send-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.send-btn:disabled {
+  background: var(--bg-active);
+  color: var(--text-faint);
+}
+.send-btn.stop {
+  background: var(--text);
+  color: var(--bg);
+}
+
+/* Labels fold to icons before anything wraps or clips. */
+@container composer (max-width: 640px) {
+  .approval-select .select-value,
+  .preset-select .ctl-label,
+  .run-flag .ctl-label {
+    display: none;
+  }
+}
+/* Home has room for both names until its card is much narrower. */
+@container composer (min-width: 380px) {
+  .home .approval-select .select-value,
+  .home .preset-select .ctl-label {
+    display: inline;
+  }
+}
+@container composer (max-width: 460px) {
+  .effort-select,
+  .composer-controls .select-chevron {
+    display: none;
+  }
+}
+@container composer (max-width: 330px) {
+  .context-btn {
+    display: none;
+  }
+}
+
+/* --- docks: plan, requests, notices ------------------------------------------------ */
+
+.dock {
+  width: calc(min(100%, var(--measure) - 24px) - 28px);
+  margin-bottom: -14px;
+  padding-bottom: 14px;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--bg-sunken);
+  font-size: 13px;
+  animation: rise-in 0.16s var(--ease);
+}
+/* Two docks at once: the upper one rests on the lower one's edge. */
+.dock + .dock {
+  border-radius: 0;
+}
+.dock:has(+ .dock) {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+.dock-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px 21px 13px;
+}
+.dock-notice > svg {
+  color: var(--warn);
+}
+
+.todo-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 36px;
+  padding: 0 13px;
+  color: var(--text-muted);
+}
+.todo-head:hover {
+  color: var(--text);
+}
+.todo-head .gauge {
+  color: var(--accent-text);
+}
+.todo-count {
+  font-variant-numeric: tabular-nums;
+}
+.todo-current {
+  flex: 1;
+  color: var(--text);
+}
+.todo-body {
+  max-height: 280px;
+  overflow: auto;
+  padding: 2px 13px 10px;
+}
+.todo-phase + .todo-phase {
+  margin-top: 10px;
+}
+.todo-phase-name {
+  margin-bottom: 3px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.todo-task {
+  display: flex;
+  gap: 9px;
+  padding: 4px 0;
+  line-height: 1.45;
+}
+.todo-icon {
+  padding-top: 2.5px;
+  color: var(--text-faint);
+}
+.todo-task.s-completed .todo-icon {
+  color: var(--ok);
+}
+.todo-task.s-blocked .todo-icon {
+  color: var(--warn);
+}
+.todo-task:is(.s-completed, .s-abandoned) .todo-task-text {
+  color: var(--text-faint);
+}
+.todo-task.s-abandoned .todo-task-text {
+  text-decoration: line-through;
+}
+.todo-blocker {
+  display: block;
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.dock-request {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-sunken));
+  padding: 6px 8px 22px 13px;
+}
+.dock-request:has(+ .dock) {
+  padding-bottom: 8px;
+}
+.dock-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+}
+.dock-head > svg {
+  color: var(--warn);
+}
+.dock-title {
+  min-width: 0;
+  max-height: min(120px, 13vh);
+  overflow: auto;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.dock-detail {
+  max-height: min(180px, 25vh);
+  overflow: auto;
+  margin: 4px 5px 0 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--bg-active);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dock-text {
+  max-height: min(180px, 21vh);
+  overflow: auto;
+  padding: 2px 5px 0 24px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.dock-request > .input {
+  width: calc(100% - 5px);
+  margin-top: 6px;
+}
+.dock-options {
+  display: grid;
+  gap: 4px;
+  max-height: min(260px, 26vh);
+  overflow: auto;
+  margin: 6px 5px 0 0;
+}
+.dock-option {
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--bg-raised);
+  line-height: 1.45;
+}
+.dock-option:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-raised));
+}
+.dock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 10px 5px 0 0;
+}
+.dock-actions .deny {
+  margin-right: auto;
+}
+
+/* --- pickers ---------------------------------------------------------------------------- */
+
+.slash-pop {
+  position: absolute;
+  inset: auto 0 calc(100% + 8px);
+  z-index: 30;
+  max-height: 320px;
+  overflow: auto;
+  padding: 5px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-float);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow: var(--shadow-float);
+  animation: rise-in 0.12s var(--ease);
+}
+.slash-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.slash-item.selected {
+  background: var(--bg-active);
+}
+.slash-name {
+  flex: none;
+  font-weight: 500;
+}
+.slash-description {
+  flex: 1;
+  color: var(--text-faint);
+}
+
+.pop-search {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 9px;
+  height: 40px;
+  padding: 0 13px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-faint);
+}
+.pop-search input {
+  flex: 1;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font-size: 13.5px;
+}
+.pop-search input:focus-visible {
+  outline: none;
+}
+.model-menu {
+  width: 380px;
+  overflow: hidden;
+  display: flex;
+}
+.model-menu-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  max-height: 440px;
+}
+.model-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 5px;
+}
+.model-notice {
+  flex: none;
+  padding: 9px 14px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.model-group {
+  padding: 10px 9px 4px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.model-group:first-child {
+  padding-top: 5px;
+}
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 42px;
+  padding: 4px 5px 4px 10px;
+  border-radius: 8px;
+}
+.model-row.active {
+  background: var(--bg-active);
+}
+.model-text {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+  line-height: 1.35;
+}
+.model-name {
+  font-size: 13px;
+}
+.model-meta {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.model-check {
+  color: var(--text-muted);
+}
+.fav-btn {
+  opacity: 0;
+}
+.fav-btn.on {
+  opacity: 1;
+  color: var(--warn);
+}
+.model-row.active .fav-btn,
+.fav-btn:focus-visible {
+  opacity: 1;
+}
+.model-field .hint {
+  flex: 1;
+}
+.field-banner {
+  margin-top: 8px;
+}
+
+.options-pop {
+  width: 340px;
+  padding: 5px;
+}
+.option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 9px 10px;
+  border-radius: 8px;
+}
+.option-row:hover {
+  background: var(--bg-hover);
+}
+.option-row input {
+  margin-top: 2px;
+}
+.option-text {
+  flex: 1;
+}
+.option-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* --- home ----------------------------------------------------------------------------------- */
+
+.home {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+}
+.home-inner {
+  width: min(100%, 700px);
+  margin: auto;
+  /* Optical centre: a composer at the true middle reads as low. */
+  padding-bottom: 9vh;
+}
+.home-mark {
+  margin: 0 auto 18px;
+  color: var(--text-muted);
+}
+.home-title {
+  margin-bottom: 26px;
+  font-size: 27px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.022em;
+  text-align: center;
+  text-wrap: balance;
+}
+.home-project {
+  color: var(--accent-text);
+}
+.home-input {
+  min-height: 74px;
+  padding-top: 16px;
+}
+.home-context {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px 0;
+}
+.home-context .select-ghost {
+  max-width: 240px;
+}
+.home .banner {
+  margin-top: 12px;
+}
+.project-menu {
+  min-width: 300px;
+  max-height: 420px;
+}
+.project-menu .menu-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-menu .menu-icon {
+  padding-top: 5px;
+}
+.workspace-menu {
+  max-width: 340px;
+}
+.crew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  margin-top: 30px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+.crew-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.crew-member.advisor {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.crew-detail {
+  opacity: 0.75;
+}
+.crew-join {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* --- background jobs ------------------------------------------------------------------ */
+
+.dock-jobs .todo-current.mono {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.job-list {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 8px 8px 13px;
+  list-style: none;
+}
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  color: var(--text-faint);
+}
+.job-label {
+  flex: 1;
+  color: var(--text);
+}
+.job-label.mono {
+  font-size: 12.5px;
+}
+.slash-group {
+  padding: 9px 10px 3px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.slash-group:first-child {
+  padding-top: 4px;
+}
+.slash-hint {
+  flex: none;
+  margin-left: -5px;
+  color: var(--text-faint);
+}
+.dock-text.pre {
+  white-space: pre-wrap;
+}
+.dock-option.danger {
+  color: var(--danger);
+}
+.dock-option.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.options-none {
+  padding: 9px 10px;
+}
+.dock-option .menu-description {
+  display: block;
+  max-width: none;
+}
+.option-caution {
+  display: block;
+  margin-top: 4px;
+  color: var(--warn);
+}

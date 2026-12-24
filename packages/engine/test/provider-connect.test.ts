@@ -10,7 +10,7 @@ import { providerConnectKind } from "@orchestrator/omp-adapter";
 
 describe("providerConnectKind", () => {
   test("subscription sign-ins (OAuth with refresh)", () => {
-    for (const p of ["anthropic", "openai-codex", "github-copilot", "google-gemini-cli"]) {
+    for (const p of ["anthropic", "openai-codex", "github-copilot", "google-ai-ultra"]) {
       expect(providerConnectKind(p)).toBe("subscription");
     }
   });

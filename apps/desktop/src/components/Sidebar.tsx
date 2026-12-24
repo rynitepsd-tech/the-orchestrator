@@ -10,20 +10,44 @@ import { type DiscoveredSession, isActiveRunState } from "@orchestrator/protocol
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { DragEvent, JSX } from "react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { engine } from "../engine-client";
+import { modelLabel, useModelLabel } from "../lib/models";
 import { basename, projectDisplayName } from "../lib/prefs";
+import { sessionStatus, wantsUser } from "../lib/sessionStatus";
+import { activeTask, type SessionView, taskPhaseLabel, useStore } from "../store";
+import { UpdateButton } from "./Header";
 import {
-  activeTask,
-  modelBasename,
-  publishedAnswer,
-  runStateLabel,
-  type SessionView,
-  taskPhaseLabel,
-  useStore,
-} from "../store";
-import { ChartIcon, FolderIcon, GearIcon, InboxIcon } from "./icons";
+  AlertIcon,
+  ArchiveIcon,
+  BranchIcon,
+  ChartIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  CloseIcon,
+  ComposeIcon,
+  CopyIcon,
+  FolderIcon,
+  GearIcon,
+  InboxIcon,
+  MoonIcon,
+  MoreIcon,
+  PanelLeftIcon,
+  PencilIcon,
+  PinIcon,
+  PlusIcon,
+  PullRequestIcon,
+  SearchIcon,
+  StopIcon,
+  UnarchiveIcon,
+  WorktreeIcon,
+} from "./icons";
+import { QuotaGlance } from "./QuotaGlance";
 import { ResizeHandle } from "./ResizeHandle";
+import { Menu, MenuItem, MenuSeparator } from "./ui/Menu";
+import { ProjectTile, ProviderIcon } from "./ui/marks";
+import { RelativeTime } from "./ui/RelativeTime";
 
 /** One sidebar row inside a project group: a live session or a resume row. */
 type GroupRow =
@@ -79,6 +103,7 @@ export function Sidebar({
   const visibleId = useStore((s) => s.visibleSessionId);
   const discovered = useStore((s) => s.discovered);
   const prefs = useStore((s) => s.prefs);
+  const models = useStore((s) => s.models);
   const select = useStore((s) => s.select);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -100,7 +125,11 @@ export function Sidebar({
         (v) =>
           v.summary.title.toLowerCase().includes(q) ||
           v.summary.projectPath.toLowerCase().includes(q) ||
-          (v.summary.model ?? "").toLowerCase().includes(q),
+          projectDisplayName(v.summary.projectPath, prefs.projectAliases)
+            .toLowerCase()
+            .includes(q) ||
+          (v.summary.model ?? "").toLowerCase().includes(q) ||
+          modelLabel(models, v.summary.model).toLowerCase().includes(q),
       )
     : liveViews;
 
@@ -249,23 +278,13 @@ export function Sidebar({
   const mainView = useStore((s) => s.mainView);
   const setMainView = useStore((s) => s.setMainView);
   // Publication and actionable task outcomes drive the same badge as the inbox.
-  const inboxCount = Object.values(sessions).filter((v) => {
-    const task = activeTask(v);
-    return (
-      v.pendingInteractions > 0 ||
-      v.summary.runState === "waiting" ||
-      task?.phase === "blocked" ||
-      task?.phase === "error" ||
-      task?.phase === "interrupted" ||
-      (v.summary.unread && task?.phase === "complete" && Boolean(publishedAnswer(v))) ||
-      v.summary.runState === "error" ||
-      v.summary.runState === "interrupted"
-    );
-  }).length;
+  const inboxCount = Object.values(sessions).filter(wantsUser).length;
   const setRenameProjectTarget = useStore((s) => s.setRenameProjectTarget);
   const [projMenu, setProjMenu] = useState<{ path: string; x: number; y: number } | null>(null);
-  /** Closed-session row armed by double-click, showing its Reopen button. */
-  const [armedClosed, setArmedClosed] = useState<string | null>(null);
+  const setLastProjectPath = useStore((s) => s.setLastProjectPath);
+  const openSettings = useStore((s) => s.openSettings);
+  const toggleSidebar = useStore((s) => s.toggleSidebar);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   // Persist the group's new visible sequence as session paths (survives
   // relaunches); rows from other projects keep their entries untouched.
@@ -315,26 +334,81 @@ export function Sidebar({
         : [...prefs.collapsedProjects, key],
     });
 
+  const startIn = (projectPath: string) => {
+    goHome();
+    setLastProjectPath(projectPath);
+  };
+  const togglePinned = (path: string) =>
+    updatePrefs({
+      pinnedProjects: prefs.pinnedProjects.includes(path)
+        ? prefs.pinnedProjects.filter((p) => p !== path)
+        : [...prefs.pinnedProjects, path],
+    });
+  const closedCollapsed = isCollapsed("__previous__");
+
   return (
-    <aside
-      className="sidebar"
-      onClick={() => {
-        setMenu(null);
-        setProjMenu(null);
-      }}
-    >
-      <div className="sidebar-search">
-        <input
-          className="input"
-          placeholder="Search sessions"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Search sessions"
-        />
-      </div>
-      <div className="sidebar-head">
-        <button className="btn new-session-btn" onClick={() => goHome()}>
-          + New Session
+    <aside className="sidebar">
+      <header className="sidebar-header" data-tauri-drag-region>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Hide sidebar (⌘1)"
+          onClick={() => toggleSidebar()}
+        >
+          <PanelLeftIcon size={16} />
+        </button>
+        <span className="wordmark" data-tauri-drag-region>
+          The <strong data-tauri-drag-region>Orchestrator</strong>
+        </span>
+      </header>
+
+      <div className="sidebar-top">
+        <div className="sidebar-search">
+          <SearchIcon size={15} />
+          <input
+            ref={searchRef}
+            placeholder="Search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !query) return;
+              e.stopPropagation();
+              setQuery("");
+            }}
+            aria-label="Search sessions"
+          />
+          {query && (
+            <button
+              type="button"
+              className="icon-btn small"
+              title="Clear search"
+              onClick={() => {
+                setQuery("");
+                searchRef.current?.focus();
+              }}
+            >
+              <CloseIcon size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn compose-btn"
+            title="New session (⌘N)"
+            onClick={() => goHome()}
+          >
+            <ComposeIcon size={16} />
+          </button>
+        </div>
+        <button
+          type="button"
+          className={`side-nav${mainView === "inbox" ? " on" : ""}`}
+          title="Everything waiting on you"
+          onClick={() => setMainView(mainView === "inbox" ? "sessions" : "inbox")}
+        >
+          <InboxIcon size={15} />
+          Inbox
+          <span className="spacer" />
+          {inboxCount > 0 && <span className="badge">{inboxCount}</span>}
         </button>
       </div>
 
@@ -356,6 +430,7 @@ export function Sidebar({
           const count = g.views.length + g.open.length;
           const rows = sortedRows(g, prefs.sessionOrder);
           const rowIdx = (k: string) => rows.findIndex((r) => r.key === k);
+          const name = projectDisplayName(projectPath, prefs.projectAliases);
           return (
             <div
               key={projectPath}
@@ -376,47 +451,65 @@ export function Sidebar({
                 setDropProject(null);
               }}
             >
-              <button
-                className="project-head project-head-toggle"
-                title={`${projectPath} — drag to reorder`}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", projectPath);
-                  setDragProject(projectPath);
-                }}
-                onDragEnd={() => {
-                  setDragProject(null);
-                  setDropProject(null);
-                }}
-                onClick={() => toggleCollapsed(projectPath)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setProjMenu({ path: projectPath, x: e.clientX, y: e.clientY });
-                }}
-                aria-expanded={!collapsed}
-              >
-                {/* The affordance that groups collapse at all. */}
-                <span className="group-chevron" aria-hidden>
-                  {collapsed ? "▸" : "▾"}
-                </span>
-                <span className="group-folder">
-                  <FolderIcon />
-                </span>
-                <span className="project-name">
-                  {projectDisplayName(projectPath, prefs.projectAliases)}
-                </span>
-                {prefs.pinnedProjects.includes(projectPath) && <span className="hint">pinned</span>}
-                {collapsed && <span className="hint">{count}</span>}
-                {shared > 1 && (
-                  <span
-                    className="chip warn-chip"
-                    title="These sessions share one working tree; their file changes are not isolated from each other."
+              <div className="project-head">
+                <button
+                  type="button"
+                  className="project-toggle"
+                  title={`${projectPath}\nDrag to reorder`}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", projectPath);
+                    setDragProject(projectPath);
+                  }}
+                  onDragEnd={() => {
+                    setDragProject(null);
+                    setDropProject(null);
+                  }}
+                  onClick={() => toggleCollapsed(projectPath)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setProjMenu({ path: projectPath, x: e.clientX, y: e.clientY });
+                  }}
+                  aria-expanded={!collapsed}
+                >
+                  <ProjectTile path={projectPath} name={name} />
+                  <span className="project-name">{name}</span>
+                  {prefs.pinnedProjects.includes(projectPath) && (
+                    <PinIcon size={11} className="project-pin" />
+                  )}
+                  {shared > 1 && (
+                    <span
+                      className="chip warn"
+                      title="These sessions share one working tree; their file changes are not isolated from each other."
+                    >
+                      {shared} share files
+                    </span>
+                  )}
+                  {collapsed && <span className="project-count">{count}</span>}
+                </button>
+                <span className="project-actions">
+                  <button
+                    type="button"
+                    className="icon-btn small"
+                    title={`More for ${name}`}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setProjMenu({ path: projectPath, x: r.left, y: r.bottom });
+                    }}
                   >
-                    {shared} active
-                  </span>
-                )}
-              </button>
+                    <MoreIcon size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn small"
+                    title={`New session in ${name}`}
+                    onClick={() => startIn(projectPath)}
+                  >
+                    <PlusIcon size={14} />
+                  </button>
+                </span>
+              </div>
               {/* A collapsed group still shows the session you are IN — folding
                   the project you're working in must never hide your place. */}
               {rows
@@ -461,7 +554,7 @@ export function Sidebar({
                     <SessionRow
                       key={r.key}
                       view={r.v}
-                      active={r.v.summary.sessionId === visibleId}
+                      active={mainView === "sessions" && r.v.summary.sessionId === visibleId}
                       onSelect={() => select(r.v.summary.sessionId)}
                       onMenu={(x, y) => setMenu({ id: r.v.summary.sessionId, x, y })}
                       {...drag}
@@ -478,27 +571,26 @@ export function Sidebar({
           <div
             key={`missing:${cwd}`}
             className="project-group project-missing"
-            title={`${cwd} — this folder no longer exists`}
+            title={`${cwd}\nThis folder no longer exists.`}
           >
-            <div className="project-head project-missing-head">
-              <span className="group-folder">
-                <FolderIcon />
+            <div className="project-head">
+              <span className="project-toggle">
+                <AlertIcon size={15} className="missing-icon" />
+                <span className="project-name">
+                  {projectDisplayName(cwd, prefs.projectAliases)}
+                </span>
+                <span className="missing-hint">Folder not found</span>
               </span>
-              <span className="project-name">{projectDisplayName(cwd, prefs.projectAliases)}</span>
-              <span className="hint missing-hint">folder not found</span>
             </div>
             {list.map((d) => (
-              <div key={d.path} className="session-row" title={`${d.path}\n${cwd}`}>
-                <span className="dot idle" aria-hidden />
-                <span className="session-text">
-                  <span className="session-title">{d.title}</span>
-                  <DiscoveredSub d={d} />
-                </span>
+              <div key={d.path} className="session-row inert" title={`${d.path}\n${cwd}`}>
+                <RowText title={d.title} sub={<DiscoveredSub d={d} />} />
               </div>
             ))}
             <div className="missing-actions">
               <button
-                className="btn btn-ghost missing-action"
+                type="button"
+                className="btn small"
                 disabled={relocating === cwd}
                 title={`If ${cwd} was moved or renamed, pick its new location to re-home these sessions.`}
                 onClick={() => void locateProject(cwd)}
@@ -506,7 +598,8 @@ export function Sidebar({
                 {relocating === cwd ? "Relocating…" : "Locate folder…"}
               </button>
               <button
-                className="btn btn-ghost missing-action"
+                type="button"
+                className="btn small btn-ghost"
                 disabled={relocating === cwd}
                 title="Stop showing this group. Transcripts stay on disk and reappear under Closed sessions if the folder comes back."
                 onClick={() => dismissMissing(list)}
@@ -515,31 +608,30 @@ export function Sidebar({
               </button>
             </div>
             {relocateError?.cwd === cwd && (
-              <div className="hint relocate-error">{relocateError.message}</div>
+              <div className="relocate-error" role="alert">
+                {relocateError.message}
+              </div>
             )}
           </div>
         ))}
 
         {resumable.length > 0 && (
-          <div className="project-group">
+          <div className="project-group closed-group">
             <div className="project-head">
               <button
-                className="project-head-toggle row"
+                type="button"
+                className="project-toggle"
                 onClick={() => toggleCollapsed("__previous__")}
-                aria-expanded={!isCollapsed("__previous__")}
+                aria-expanded={!closedCollapsed}
               >
-                <span className="group-chevron" aria-hidden>
-                  {isCollapsed("__previous__") ? "▸" : "▾"}
-                </span>
-                <span className="group-folder">
-                  <FolderIcon />
-                </span>
-                <span className="project-name">Closed sessions</span>
-                {isCollapsed("__previous__") && <span className="hint">{resumable.length}</span>}
+                <span className="group-label">Closed</span>
+                <span className="project-count">{allResumable.length}</span>
+                {closedCollapsed ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
               </button>
-              {archivedCount > 0 && !isCollapsed("__previous__") && (
+              {archivedCount > 0 && !closedCollapsed && (
                 <button
-                  className="btn btn-ghost"
+                  type="button"
+                  className="btn small btn-ghost"
                   onClick={() => setShowArchived((v) => !v)}
                   title="Archived sessions are hidden locally; transcripts are never deleted."
                 >
@@ -547,18 +639,13 @@ export function Sidebar({
                 </button>
               )}
             </div>
-            {!isCollapsed("__previous__") &&
+            {!closedCollapsed &&
               resumable.map((d) => (
                 <ClosedRow
                   key={d.path}
                   d={d}
-                  armed={armedClosed === d.path}
                   archived={prefs.archivedSessions.includes(d.path)}
-                  onArm={() => setArmedClosed(d.path)}
-                  onReopen={() => {
-                    setArmedClosed(null);
-                    onResume(d);
-                  }}
+                  onReopen={() => onResume(d)}
                   onToggleArchive={() => {
                     const has = prefs.archivedSessions.includes(d.path);
                     updatePrefs({
@@ -569,12 +656,13 @@ export function Sidebar({
                   }}
                 />
               ))}
-            {!isCollapsed("__previous__") && resumableHidden > 0 && (
+            {!closedCollapsed && resumableHidden > 0 && (
               <button
-                className="btn btn-ghost closed-more"
+                type="button"
+                className="btn small btn-ghost closed-more"
                 onClick={() => setClosedLimit((n) => n + 50)}
               >
-                Show {Math.min(50, resumableHidden)} more ({resumableHidden} hidden)
+                Show {Math.min(50, resumableHidden)} more
               </button>
             )}
           </div>
@@ -582,36 +670,44 @@ export function Sidebar({
 
         {byProject.length === 0 && resumable.length === 0 && missingByProject.length === 0 && (
           <div className="empty">
-            {q
-              ? "No sessions match."
-              : "No sessions yet. Create a session to start working with OMP."}
+            {q ? `Nothing matches “${query.trim()}”.` : "Your sessions will appear here."}
           </div>
         )}
       </div>
 
-      {/* Bottom tabs, T3-style: Inbox, Usage and Settings live here, not the titlebar. */}
-      <div className="sidebar-foot">
-        <button
-          className={`side-tab${mainView === "inbox" ? " on" : ""}`}
-          title="Review inbox — everything waiting on you"
-          onClick={() => setMainView(mainView === "inbox" ? "sessions" : "inbox")}
-        >
-          <InboxIcon /> Review Inbox
-          {inboxCount > 0 && <span className="side-tab-badge">{inboxCount}</span>}
-        </button>
-        <button
-          className={`side-tab${mainView === "usage" ? " on" : ""}`}
-          onClick={() => setMainView(mainView === "usage" ? "sessions" : "usage")}
-        >
-          <ChartIcon /> Usage
-        </button>
-        <button
-          className={`side-tab${mainView === "settings" ? " on" : ""}`}
-          onClick={() => setMainView(mainView === "settings" ? "sessions" : "settings")}
-        >
-          <GearIcon /> Settings
-        </button>
-      </div>
+      <footer className="sidebar-foot">
+        <UpdateButton />
+        <QuotaGlance onOpen={() => setMainView("usage")} />
+        <div className="foot-row">
+          <button
+            type="button"
+            className={`icon-btn${mainView === "settings" ? " on" : ""}`}
+            title="Settings (⌘,)"
+            aria-pressed={mainView === "settings"}
+            onClick={() => (mainView === "settings" ? setMainView("sessions") : openSettings())}
+          >
+            <GearIcon size={16} />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn${mainView === "usage" ? " on" : ""}`}
+            title="Usage (⌘U)"
+            aria-pressed={mainView === "usage"}
+            onClick={() => setMainView(mainView === "usage" ? "sessions" : "usage")}
+          >
+            <ChartIcon size={16} />
+          </button>
+          <span className="spacer" />
+          <button
+            type="button"
+            className="palette-btn"
+            title="Switch session or run a command (⌘K)"
+            onClick={() => useStore.getState().setPalette(true, "sessions")}
+          >
+            <span className="kbd">⌘K</span>
+          </button>
+        </div>
+      </footer>
 
       {menu && (
         <SessionMenu
@@ -624,41 +720,50 @@ export function Sidebar({
       )}
 
       {projMenu && (
-        <div
-          className="context-menu"
-          style={{ left: projMenu.x, top: projMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            className="menu-item"
-            onClick={() => {
+        <Menu anchor={projMenu} offset={2} onClose={() => setProjMenu(null)} label="Project">
+          <MenuItem
+            icon={<PlusIcon />}
+            onSelect={() => {
+              startIn(projMenu.path);
+              setProjMenu(null);
+            }}
+          >
+            New session here
+          </MenuItem>
+          <MenuItem
+            icon={<PencilIcon />}
+            onSelect={() => {
               setRenameProjectTarget(projMenu.path);
               setProjMenu(null);
             }}
           >
-            Rename project…
-          </button>
-          <button
-            className="menu-item"
-            onClick={() => {
-              const pinned = prefs.pinnedProjects.includes(projMenu.path);
-              updatePrefs({
-                pinnedProjects: pinned
-                  ? prefs.pinnedProjects.filter((p) => p !== projMenu.path)
-                  : [...prefs.pinnedProjects, projMenu.path],
-              });
+            Rename…
+          </MenuItem>
+          <MenuItem
+            icon={<PinIcon />}
+            onSelect={() => {
+              togglePinned(projMenu.path);
               setProjMenu(null);
             }}
           >
-            {prefs.pinnedProjects.includes(projMenu.path) ? "Unpin project" : "Pin project"}
-          </button>
-        </div>
+            {prefs.pinnedProjects.includes(projMenu.path) ? "Unpin" : "Pin"}
+          </MenuItem>
+          <MenuItem
+            icon={<FolderIcon />}
+            onSelect={() => {
+              void revealItemInDir(projMenu.path).catch(() => {});
+              setProjMenu(null);
+            }}
+          >
+            Reveal in Finder
+          </MenuItem>
+        </Menu>
       )}
 
       <ResizeHandle
         side="right"
         width={prefs.sidebarWidth}
-        min={200}
+        min={220}
         max={440}
         onResize={(w) => updatePrefs({ sidebarWidth: w })}
       />
@@ -666,38 +771,30 @@ export function Sidebar({
   );
 }
 
-/**
- * Session state at a glance: yellow blink = answer me (stops blinking once
- * you're looking at it), quiet three-dot wave = working, solid blue = finished
- * since you last looked (select clears it), red = failed or interrupted,
- * gray = idle or hibernated.
- */
-function StatusIndicator({ view, active }: { view: SessionView; active: boolean }): JSX.Element {
-  const s = view.summary;
-  const task = activeTask(view);
-  if (view.pendingInteractions > 0 || s.runState === "waiting" || task?.phase === "blocked") {
-    return <span className={`dot attention${active ? "" : " blink"}`} aria-hidden />;
-  }
-  if (
-    isActiveRunState(s.runState) ||
-    (task && ["working", "reviewing", "revising", "finalizing"].includes(task.phase))
-  ) {
-    return (
-      <span className="working-dots" aria-hidden>
-        <span />
-        <span />
-        <span />
+/** Two lines shared by every kind of row: title and state, then the details. */
+function RowText({
+  title,
+  end,
+  sub,
+  subEnd,
+}: {
+  title: string;
+  end?: JSX.Element | null;
+  sub: JSX.Element;
+  subEnd?: JSX.Element | null;
+}): JSX.Element {
+  return (
+    <>
+      <span className="row-line">
+        <span className="session-title">{title}</span>
+        {end}
       </span>
-    );
-  }
-  if (s.runState === "error" || task?.phase === "error")
-    return <span className="dot error" aria-hidden />;
-  if (s.runState === "interrupted" || task?.phase === "interrupted")
-    return <span className="dot interrupted" aria-hidden />;
-  if (s.runState === "hibernated") return <span className="dot hibernated" aria-hidden />;
-  if (task?.phase === "complete" && task.answer && s.unread)
-    return <span className="dot finished" aria-hidden />;
-  return <span className="dot idle" aria-hidden />;
+      <span className="row-line row-sub">
+        {sub}
+        {subEnd}
+      </span>
+    </>
+  );
 }
 
 function SessionRow({
@@ -719,27 +816,23 @@ function SessionRow({
   onMenu: (x: number, y: number) => void;
 } & RowDragProps): JSX.Element {
   const s = view.summary;
-  const advisorsOn = view.advisors.filter((a) => a.enabled).length;
-  const needsInput = view.pendingInteractions > 0 || s.runState === "waiting";
+  const model = useModelLabel(s.model);
+  const status = sessionStatus(view);
   const task = activeTask(view);
-  const status = needsInput
-    ? "Needs input"
-    : task
-      ? taskPhaseLabel(task.phase)
-      : runStateLabel(s.runState, s.activity);
   // Plan progress, visible without opening the session.
   const todoTasks = view.todoPhases?.flatMap((p) => p.tasks) ?? [];
   const todoDone = todoTasks.filter(
     (t) => t.status === "completed" || t.status === "abandoned",
   ).length;
-  const todoFraction =
-    todoTasks.length > 0 && todoDone < todoTasks.length ? `${todoDone}/${todoTasks.length}` : null;
+  const isolated = s.workspaceMode === "isolated";
 
   return (
     <button
+      type="button"
       className={`session-row${active ? " selected" : ""}${s.unread ? " unread" : ""}${
         dragging ? " dragging" : ""
       }${dropEdge ? ` drop-${dropEdge}` : ""}`}
+      aria-current={active || undefined}
       onClick={onSelect}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -756,30 +849,70 @@ function SessionRow({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <StatusIndicator view={view} active={active} />
-      <span className="session-text">
-        <span className="session-title">{s.title}</span>
-        <span className="session-sub hint">
-          {modelBasename(s.model)}
-          {advisorsOn > 0 && ` · ${advisorsOn} advisor${advisorsOn > 1 ? "s" : ""}`}
-          {s.workspaceMode === "isolated" && " · isolated"}
-        </span>
-        <span className={`session-status hint${needsInput ? " attention" : ""}`}>
-          {status}
-          {todoFraction && <span className="todo-fraction"> · {todoFraction} ✓</span>}
-        </span>
-      </span>
+      <RowText
+        title={s.title}
+        end={
+          status ? (
+            <span
+              className={`row-status ${status.tone}`}
+              title={task ? taskPhaseLabel(task.phase) : undefined}
+            >
+              {status.icon}
+              {status.label}
+            </span>
+          ) : s.runState === "hibernated" ? (
+            <span
+              className="row-time"
+              title="Asleep to free memory. It wakes when you send a message."
+            >
+              <MoonIcon size={12} />
+              <RelativeTime iso={s.lastActivityAt} />
+            </span>
+          ) : (
+            <span className="row-time">
+              <RelativeTime iso={s.lastActivityAt} />
+            </span>
+          )
+        }
+        sub={
+          s.workspaceBranch || isolated ? (
+            <span
+              className="row-branch"
+              title={isolated ? "Isolated git worktree" : "Shared project folder"}
+            >
+              {isolated ? <WorktreeIcon size={13} /> : <BranchIcon size={13} />}
+              <span className="truncate">{s.workspaceBranch ?? "Isolated worktree"}</span>
+            </span>
+          ) : (
+            <span className="truncate">{model}</span>
+          )
+        }
+        subEnd={
+          <span className="row-meta">
+            {todoTasks.length > 0 && todoDone < todoTasks.length && (
+              <span
+                className="todo-fraction"
+                title={`${todoDone} of ${todoTasks.length} steps done`}
+              >
+                {todoDone}/{todoTasks.length}
+              </span>
+            )}
+            <span title={model}>
+              <ProviderIcon model={s.model} size={13} />
+            </span>
+          </span>
+        }
+      />
     </button>
   );
 }
 
-/** Secondary line under a discovered session: `[folder ·] N messages · date`. */
+/** Secondary line under a session on disk: `[folder ·] N messages`. */
 function DiscoveredSub({ d, folder }: { d: DiscoveredSession; folder?: boolean }): JSX.Element {
-  const when = d.modified ? new Date(d.modified).toLocaleDateString() : "";
   return (
-    <span className="session-sub hint">
-      {folder && `${basename(d.cwd)} · `}
-      {d.messageCount} messages{when && ` · ${when}`}
+    <span className="truncate">
+      {folder && `${basename(d.projectPath ?? d.cwd)} · `}
+      {d.messageCount} message{d.messageCount === 1 ? "" : "s"}
     </span>
   );
 }
@@ -801,7 +934,8 @@ function DiscoveredRow({
   return (
     // The whole row opens the session — no hunting for a Resume button.
     <button
-      className={`session-row${dragging ? " dragging" : ""}${dropEdge ? ` drop-${dropEdge}` : ""}`}
+      type="button"
+      className={`session-row parked${dragging ? " dragging" : ""}${dropEdge ? ` drop-${dropEdge}` : ""}`}
       title={`${d.path}\nClick to open`}
       onClick={onResume}
       draggable={Boolean(onDragStart)}
@@ -815,66 +949,63 @@ function DiscoveredRow({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      <span className="dot idle" aria-hidden />
-      <span className="session-text">
-        <span className="session-title">{d.title}</span>
-        <DiscoveredSub d={d} folder />
-      </span>
-      <span className="hint open-hint">Open</span>
+      <RowText
+        title={d.title}
+        end={
+          <span className="row-time">
+            <RelativeTime iso={d.modified} />
+          </span>
+        }
+        sub={<DiscoveredSub d={d} />}
+      />
     </button>
   );
 }
 
 /**
- * A closed session: inert until deliberately reopened. Double-click arms the
- * row (surfacing Reopen); nothing short of that button starts a worker, so
- * browsing history can't accidentally spin sessions up.
+ * A closed session: inert until deliberately reopened. Clicking the row does
+ * nothing; only the Reopen button, which hover or focus reveals, starts a
+ * worker, so browsing history can't accidentally spin sessions up.
  */
 function ClosedRow({
   d,
-  armed,
   archived,
-  onArm,
   onReopen,
   onToggleArchive,
 }: {
   d: DiscoveredSession;
-  armed: boolean;
   archived: boolean;
-  onArm: () => void;
   onReopen: () => void;
   onToggleArchive: () => void;
 }): JSX.Element {
   return (
-    <div
-      className={`session-row closed-row${armed ? " armed" : ""}`}
-      title={`${d.path}\nDouble-click, then Reopen`}
-      onDoubleClick={onArm}
-    >
-      <span className="dot idle" aria-hidden />
-      <span className="session-text">
-        <span className="session-title">{d.title}</span>
-        <DiscoveredSub d={d} folder />
-      </span>
-      <button
-        className="btn btn-ghost archive-btn"
-        title={
-          archived
-            ? "Unarchive — show this session normally again"
-            : "Archive — hide from this list. The transcript is never deleted."
+    <div className="session-row closed-row" title={d.path}>
+      <RowText
+        title={d.title}
+        end={
+          <span className="row-time">
+            <RelativeTime iso={d.modified} />
+          </span>
         }
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleArchive();
-        }}
-      >
-        {archived ? "Unarchive" : "Archive"}
-      </button>
-      {armed && (
-        <button className="btn btn-primary reopen-btn" onClick={onReopen}>
+        sub={<DiscoveredSub d={d} folder />}
+      />
+      <span className="closed-actions">
+        <button
+          type="button"
+          className="icon-btn small"
+          title={
+            archived
+              ? "Unarchive: show this session normally again"
+              : "Archive: hide from this list. The transcript is never deleted."
+          }
+          onClick={onToggleArchive}
+        >
+          {archived ? <UnarchiveIcon size={14} /> : <ArchiveIcon size={14} />}
+        </button>
+        <button type="button" className="btn small" onClick={onReopen}>
           Reopen
         </button>
-      )}
+      </span>
     </div>
   );
 }
@@ -900,7 +1031,6 @@ function SessionMenu({
   if (!view) return null;
   const s = view.summary;
   const running = isActiveRunState(s.runState);
-  const pinned = prefs.pinnedProjects.includes(s.projectPath);
 
   const act = (fn: () => void) => () => {
     fn();
@@ -908,65 +1038,47 @@ function SessionMenu({
   };
 
   return (
-    <div className="context-menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()}>
-      <button className="menu-item" onClick={act(() => setRenameTarget(sessionId))}>
+    <Menu anchor={{ x, y }} offset={2} onClose={onClose} label={s.title}>
+      <MenuItem icon={<PencilIcon />} onSelect={act(() => setRenameTarget(sessionId))}>
         Rename…
-      </button>
-      <button
-        className="menu-item"
+      </MenuItem>
+      <MenuItem
+        icon={<PullRequestIcon />}
         disabled={!s.ompSessionPath}
-        onClick={act(() => onFork(sessionId))}
-        title={s.ompSessionPath ? undefined : "The session has not persisted yet."}
+        title={s.ompSessionPath ? undefined : "This session has not been saved yet."}
+        onSelect={act(() => onFork(sessionId))}
       >
-        Fork session
-      </button>
+        Fork
+      </MenuItem>
       {running && (
-        <button
-          className="menu-item"
-          onClick={act(() => void engine.request("session.abort", { sessionId }).catch(() => {}))}
+        <MenuItem
+          icon={<StopIcon />}
+          onSelect={act(() => void engine.request("session.abort", { sessionId }).catch(() => {}))}
         >
-          Abort
-        </button>
+          Stop
+        </MenuItem>
       )}
-      <hr />
-      <button
-        className="menu-item"
-        onClick={act(() =>
-          updatePrefs({
-            pinnedProjects: pinned
-              ? prefs.pinnedProjects.filter((p) => p !== s.projectPath)
-              : [...prefs.pinnedProjects, s.projectPath],
-          }),
-        )}
-      >
-        {pinned ? "Unpin project" : "Pin project"}
-      </button>
-      <button
-        className="menu-item"
-        onClick={act(() => void revealItemInDir(s.projectPath).catch(() => {}))}
-      >
-        Reveal project in Finder
-      </button>
+      <MenuSeparator />
       {s.ompSessionPath && (
-        <button
-          className="menu-item"
-          onClick={act(() => void revealItemInDir(s.ompSessionPath!).catch(() => {}))}
+        <MenuItem
+          icon={<ClockIcon />}
+          onSelect={act(() => void revealItemInDir(s.ompSessionPath!).catch(() => {}))}
         >
-          Reveal session file
-        </button>
+          Reveal transcript in Finder
+        </MenuItem>
       )}
-      <button
-        className="menu-item"
-        onClick={act(() => void navigator.clipboard.writeText(s.ompSessionId ?? sessionId))}
+      <MenuItem
+        icon={<CopyIcon />}
+        onSelect={act(() => void navigator.clipboard.writeText(s.ompSessionId ?? sessionId))}
       >
         Copy session ID
-      </button>
-      <hr />
-      <button
-        className="menu-item"
-        onClick={act(() => {
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem
+        icon={<CloseIcon />}
+        onSelect={act(() => {
           // Close the live worker and drop the row. The OMP transcript is
-          // untouched and reappears under "Previous sessions" — an explicit
+          // untouched and reappears under "Closed" — an explicit
           // close is the one action that demotes a session from its project
           // group across relaunches.
           void engine.request("sessions.close", { sessionId }).catch(() => {});
@@ -978,12 +1090,12 @@ function SessionMenu({
           removeSession(sessionId);
         })}
       >
-        {running ? "Stop and close" : "Close session"}
-      </button>
+        {running ? "Stop and close" : "Close"}
+      </MenuItem>
       {s.ompSessionPath && (
-        <button
-          className="menu-item"
-          onClick={act(() => {
+        <MenuItem
+          icon={<ArchiveIcon />}
+          onSelect={act(() => {
             // Close AND hide from the closed-sessions list. Local-only: the
             // OMP transcript on disk is never touched.
             void engine.request("sessions.close", { sessionId }).catch(() => {});
@@ -997,8 +1109,8 @@ function SessionMenu({
           })}
         >
           {running ? "Stop, close and archive" : "Close and archive"}
-        </button>
+        </MenuItem>
       )}
-    </div>
+    </Menu>
   );
 }

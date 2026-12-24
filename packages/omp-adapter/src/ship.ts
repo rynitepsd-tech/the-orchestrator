@@ -43,6 +43,15 @@ function slugify(s: string): string {
 }
 
 /**
+ * Whether work on `branch` must move to a branch of its own before it is pushed.
+ * main and master count even where the remote's default is another one, such as
+ * develop: that is often the branch releases are made from.
+ */
+export function isPrimaryBranch(branch: string, remoteDefault?: string): boolean {
+  return branch === remoteDefault || branch === "main" || branch === "master";
+}
+
+/**
  * Plumbing preserves path scope but cannot safely reproduce arbitrary commit hooks
  * or interactive signing. Refuse those repositories rather than silently bypass policy.
  */
@@ -222,18 +231,18 @@ export async function shipChanges(cwd: string, opts: ShipOptions): Promise<ShipR
     });
   }
 
-  // Never commit straight to the default branch: branch off first.
-  let defaultBranch = branch === "master" ? "master" : "main";
+  // Never commit straight to a primary branch: branch off first.
+  let remoteDefault: string | undefined;
   try {
     const head = await git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
-    defaultBranch = head.replace("refs/remotes/origin/", "");
+    remoteDefault = head.replace("refs/remotes/origin/", "");
   } catch {
-    /* No remote default: protect either conventional primary branch. */
+    /* The remote names no default. */
   }
   let createdBranch = false;
-  // Anything shippable on the default branch moves to a new branch first —
+  // Anything shippable on such a branch moves to a new branch first —
   // including the clean-but-ahead case, which used to push straight to main.
-  if (branch === defaultBranch) {
+  if (isPrimaryBranch(branch, remoteDefault)) {
     branch = `orch/${slugify(opts.title)}-${randomUUID()}`;
     await git(cwd, ["checkout", "-b", branch]);
     createdBranch = true;

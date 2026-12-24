@@ -1,7 +1,7 @@
 /**
- * Live todo checklist — the agent's plan as a pinned progress strip.
+ * Live todo checklist — the agent's plan, docked on the composer.
  *
- * Collapsed: "3/7" plus the task in flight, readable from across the room.
+ * Collapsed: progress plus the task in flight, readable from across the room.
  * Expanded: every phase and task with its status. Disappears when the list
  * is empty or fully done — a finished plan is history, not chrome.
  */
@@ -10,13 +10,22 @@ import type { TodoTaskItem } from "@orchestrator/protocol";
 import type { JSX } from "react";
 import { useState } from "react";
 import { fmtCount } from "../store";
+import {
+  AlertIcon,
+  CheckCircleIcon,
+  ChevronRightIcon,
+  DashedCircleIcon,
+  FailIcon,
+  type IconComponent,
+} from "./icons";
+import { Gauge, OrbitMark } from "./ui/marks";
 
-const STATUS_ICON: Record<TodoTaskItem["status"], string> = {
-  pending: "○",
-  in_progress: "◐",
-  completed: "●",
-  abandoned: "⊘",
-  blocked: "▲",
+const STATUS: Record<TodoTaskItem["status"], { Icon?: IconComponent; label: string }> = {
+  pending: { Icon: DashedCircleIcon, label: "To do" },
+  in_progress: { label: "In progress" },
+  completed: { Icon: CheckCircleIcon, label: "Done" },
+  abandoned: { Icon: FailIcon, label: "Dropped" },
+  blocked: { Icon: AlertIcon, label: "Blocked" },
 };
 
 export function TodoStrip({
@@ -33,17 +42,22 @@ export function TodoStrip({
   if (tasks.length === 0 || done === tasks.length) return null;
 
   return (
-    <div className={`todo-strip${open ? " open" : ""}`}>
-      <button className="todo-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <span className="tool-chevron">{open ? "▾" : "▸"}</span>
+    <section className={`dock dock-todo${open ? " open" : ""}`} aria-label="Plan">
+      <button
+        type="button"
+        className="todo-head"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        <Gauge value={done / tasks.length} size={15} />
         <span className="todo-count">
           {fmtCount(done)}/{fmtCount(tasks.length)}
         </span>
-        <span className="todo-current">
+        <span className="todo-current truncate">
           {current ? current.content : blocked > 0 ? `${blocked} blocked` : "Plan"}
         </span>
-        <span className="todo-bar" aria-hidden>
-          <span className="todo-bar-fill" style={{ width: `${(done / tasks.length) * 100}%` }} />
+        <span className="disclosure">
+          <ChevronRightIcon size={13} />
         </span>
       </button>
       {open && (
@@ -51,17 +65,24 @@ export function TodoStrip({
           {phases.map((p) => (
             <div key={p.name} className="todo-phase">
               {phases.length > 1 && <div className="todo-phase-name">{p.name}</div>}
-              {p.tasks.map((t, i) => (
-                <div key={i} className={`todo-task s-${t.status}`}>
-                  <span className="todo-icon">{STATUS_ICON[t.status]}</span>
-                  <span className="todo-task-text">{t.content}</span>
-                  {t.blocker && <span className="hint">— {t.blocker}</span>}
-                </div>
-              ))}
+              {p.tasks.map((t, i) => {
+                const { Icon, label } = STATUS[t.status];
+                return (
+                  <div key={i} className={`todo-task s-${t.status}`}>
+                    <span className="todo-icon" title={label}>
+                      {Icon ? <Icon size={14} /> : <OrbitMark size={14} spinning />}
+                    </span>
+                    <span className="todo-task-text">
+                      {t.content}
+                      {t.blocker && <span className="todo-blocker">{t.blocker}</span>}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           ))}
         </div>
       )}
-    </div>
+    </section>
   );
 }

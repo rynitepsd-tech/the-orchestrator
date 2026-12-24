@@ -1,7 +1,16 @@
 import type { SessionId, VerificationEvidence } from "@orchestrator/protocol";
 import type { JSX } from "react";
 import { useState } from "react";
-import { engine } from "../engine-client";
+import { engine, errorMessage } from "../engine-client";
+import {
+  AlertIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  GlobeIcon,
+  TerminalIcon,
+} from "./icons";
+import { CopyButton } from "./ui/CopyButton";
 
 const RECENT_RUNS = 8;
 
@@ -19,7 +28,6 @@ export function EvidenceList({
   const [showAll, setShowAll] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string>();
-  const [copied, setCopied] = useState<string>();
   const records = evidence.filter((record) => record.requestId === requestId);
   const failed = records.filter((record) => record.status === "failed").length;
   const incomplete = records.some((record) => record.stale || !record.revision);
@@ -33,103 +41,67 @@ export function EvidenceList({
       // task.updated owns the refreshed records; this does not rerun any tools.
       await engine.request("session.evidence.refresh", { sessionId, requestId });
     } catch (cause) {
-      setError(
-        `Could not check coverage: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
+      setError(`Could not check coverage: ${errorMessage(cause)}`);
     } finally {
       setRefreshing(false);
     }
   }
 
-  async function copy(record: VerificationEvidence) {
-    setError(undefined);
-    try {
-      await navigator.clipboard.writeText(
-        [
-          record.label,
-          `${record.kind} · ${record.status}${record.exitCode === undefined ? "" : ` · exit ${record.exitCode}`}`,
-          `Started: ${record.startedAt}\nFinished: ${record.finishedAt}`,
-          `Revision: ${record.revision ?? "unavailable"} · ${record.stale ? "coverage unconfirmed" : "matched at last capture"}`,
-          record.detail,
-          record.output ?? "Output unavailable.",
-          record.artifactPaths?.length
-            ? `Artifacts:\n${record.artifactPaths.join("\n")}`
-            : undefined,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      );
-      setCopied(record.id);
-    } catch (cause) {
-      setError(
-        `Could not copy evidence: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-    }
-  }
-
   return (
     <details
-      className="evidence-list"
+      className="outcome-card evidence-list"
       aria-label="Verification evidence"
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
-      <summary className="evidence-summary">
-        <span>Checks &amp; activity</span>
-        <span className="evidence-count">
-          {records.length === 0
-            ? "No recorded runs"
-            : `${records.length} ${records.length === 1 ? "run" : "runs"}`}
+      <summary className="outcome-head">
+        <TerminalIcon size={15} />
+        <span className="outcome-title">
+          {records.length === 1 ? "1 recorded run" : `${records.length} recorded runs`}
         </span>
-        {failed > 0 && (
-          <span className="evidence-failure">
-            {failed} failed {failed === 1 ? "run" : "runs"}
+        {failed > 0 && <span className="evidence-failure">{failed} failed</span>}
+        {incomplete && (
+          <span
+            className="hint"
+            title="Files changed after some of these ran, or the workspace state at the time is unknown."
+          >
+            May be out of date
           </span>
         )}
-        {incomplete && <span className="evidence-count">Coverage incomplete</span>}
+        <span className="tool-meta">
+          <span className="disclosure">
+            <ChevronRightIcon size={13} />
+          </span>
+        </span>
       </summary>
       {expanded && (
         <div className="evidence-content" aria-busy={refreshing}>
           <div className="evidence-toolbar">
-            <p className="hint">Recorded tool outcomes, not a claim that every check passed.</p>
+            <p className="hint">
+              What the agent ran and what came back. Not a claim that everything passed.
+            </p>
             <button
-              className="btn btn-ghost"
+              type="button"
+              className="btn small"
               disabled={refreshing || records.length === 0}
               onClick={() => void refresh()}
-              title="Compare workspace coverage without rerunning tools"
+              title="Compare these runs with the files as they are now, without running anything again"
             >
-              {refreshing ? "Checking…" : "Check coverage"}
+              {refreshing ? "Comparing…" : "Check if current"}
             </button>
           </div>
           {error && (
             <div className="banner" role="alert">
-              {error}
+              <AlertIcon size={15} />
+              <div className="banner-body">{error}</div>
             </div>
           )}
-          {records.length === 0 ? (
-            <p className="hint">No command or browser evidence was captured for this request.</p>
-          ) : (
-            <>
-              {visible.map((record) => (
-                <EvidenceRecord
-                  key={record.id}
-                  record={record}
-                  copied={copied === record.id}
-                  onCopy={() => void copy(record)}
-                />
-              ))}
-              {records.length > RECENT_RUNS && (
-                <div className="evidence-pagination">
-                  <span className="hint">
-                    {showAll
-                      ? `All ${records.length} runs`
-                      : `Latest ${RECENT_RUNS} of ${records.length} runs`}
-                  </span>
-                  <button className="btn btn-ghost" onClick={() => setShowAll(!showAll)}>
-                    {showAll ? "Show recent runs" : `Show all ${records.length} runs`}
-                  </button>
-                </div>
-              )}
-            </>
+          {visible.map((record) => (
+            <EvidenceRecord key={record.id} record={record} />
+          ))}
+          {records.length > RECENT_RUNS && (
+            <button type="button" className="outcome-more" onClick={() => setShowAll(!showAll)}>
+              {showAll ? `Show the latest ${RECENT_RUNS}` : `Show all ${records.length}`}
+            </button>
           )}
         </div>
       )}
@@ -137,57 +109,63 @@ export function EvidenceList({
   );
 }
 
-function EvidenceRecord({
-  record,
-  copied,
-  onCopy,
-}: {
-  record: VerificationEvidence;
-  copied: boolean;
-  onCopy: () => void;
-}): JSX.Element {
+function outcomeOf(record: VerificationEvidence): string {
+  if (record.status === "failed")
+    return record.exitCode === undefined ? "Failed" : `Failed, exit ${record.exitCode}`;
+  if (record.kind === "command")
+    return record.exitCode === undefined ? "No exit code" : `Exit ${record.exitCode}`;
+  return record.status === "passed" ? "Assertions passed" : "Observed";
+}
+
+function asText(record: VerificationEvidence): string {
+  return [
+    record.label,
+    `${record.kind} · ${record.status}${record.exitCode === undefined ? "" : ` · exit ${record.exitCode}`}`,
+    `Started: ${record.startedAt}\nFinished: ${record.finishedAt}`,
+    `Revision: ${record.revision ?? "unavailable"} · ${record.stale ? "coverage unconfirmed" : "matched at last capture"}`,
+    record.detail,
+    record.output ?? "Output unavailable.",
+    record.artifactPaths?.length ? `Artifacts:\n${record.artifactPaths.join("\n")}` : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function EvidenceRecord({ record }: { record: VerificationEvidence }): JSX.Element {
   const [expanded, setExpanded] = useState(false);
-  const status =
-    record.status === "failed"
-      ? record.exitCode === undefined
-        ? "Failed"
-        : `Failed · exit ${record.exitCode}`
-      : record.kind === "command"
-        ? record.exitCode === undefined
-          ? "Exit unavailable"
-          : `Exit ${record.exitCode}`
-        : record.status === "passed"
-          ? "Assertions passed"
-          : "Observed";
+  const failed = record.status === "failed";
+  const command = record.kind === "command";
   return (
     <details
       className="evidence-record"
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
       <summary>
-        <span
-          className={record.kind === "command" ? "evidence-label mono" : "evidence-label"}
-          title={record.label}
-        >
+        {failed ? (
+          <CloseIcon size={14} className="evidence-failure" />
+        ) : command ? (
+          <CheckIcon size={14} className="tool-icon" />
+        ) : (
+          <GlobeIcon size={14} className="tool-icon" />
+        )}
+        <span className={`evidence-label truncate${command ? " mono" : ""}`} title={record.label}>
           {record.label}
         </span>
-        <span
-          className={`evidence-outcome${record.status === "failed" ? " evidence-failure" : ""}`}
-        >
-          {status}
+        <span className="tool-meta">
+          <span className={failed ? "evidence-failure" : undefined}>{outcomeOf(record)}</span>
+          <span className="disclosure">
+            <ChevronRightIcon size={13} />
+          </span>
         </span>
       </summary>
       {expanded && (
         <div className="evidence-body">
-          <p className="evidence-full-label mono">{record.label}</p>
           <dl className="evidence-meta">
-            <dt>Kind</dt>
-            <dd>{record.kind === "command" ? "Command" : "Browser"}</dd>
             <dt>Coverage</dt>
             <dd>
               {record.stale || !record.revision
-                ? "Not confirmed for the current workspace."
-                : "Workspace matched at the last capture. External and browser state are not covered."}
+                ? "Not confirmed for the files as they are now."
+                : "Files matched at the last comparison. External and browser state are not covered."}
             </dd>
             <dt>Finished</dt>
             <dd>
@@ -199,26 +177,22 @@ function EvidenceRecord({
             <dd className="mono">{record.revision ?? "Unavailable"}</dd>
           </dl>
           {record.detail && <p className="hint">{record.detail}</p>}
-          {record.output ? (
-            <pre className="tool-output">{record.output}</pre>
-          ) : (
-            <p className="hint">Output unavailable.</p>
-          )}
+          <div className="code-surface">
+            <CopyButton text={asText(record)} label="Copy this run" />
+            <pre className={`tool-output${failed ? " error" : ""}`}>
+              {record.output ?? "Output unavailable."}
+            </pre>
+          </div>
           {record.artifactPaths?.length ? (
             <div className="evidence-artifacts">
-              <span className="hint">Recorded artifacts</span>
-              <ul>
-                {record.artifactPaths.map((path) => (
-                  <li className="mono" key={path}>
-                    {path}
-                  </li>
-                ))}
-              </ul>
+              <span className="hint">Saved files</span>
+              {record.artifactPaths.map((path) => (
+                <span className="mono" key={path}>
+                  {path}
+                </span>
+              ))}
             </div>
           ) : null}
-          <button className="btn btn-ghost" onClick={onCopy}>
-            {copied ? "Copied evidence" : "Copy evidence"}
-          </button>
         </div>
       )}
     </details>

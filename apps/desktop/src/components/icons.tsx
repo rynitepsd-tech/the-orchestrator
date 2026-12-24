@@ -1,100 +1,181 @@
 /**
- * Tiny inline SVG icons — stroke follows currentColor so they inherit text
- * color everywhere. No emoji in chrome; emoji read as toys, icons read as UI.
- * All icons are decorative (aria-hidden) — the enclosing control carries the
- * accessible name.
+ * The app's icon set: one import point over lucide, so size, stroke weight and
+ * accessibility are decided once.
+ *
+ * Icons are decorative (aria-hidden); the enclosing control carries the
+ * accessible name. Stroke follows currentColor. No emoji and no glyph
+ * characters (▸ ✕ ↑) in chrome: they change shape and weight with the font.
  */
 
-import type { JSX, SVGProps } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  BadgeCheck,
+  Bookmark,
+  Bot,
+  ChartNoAxesColumn,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsUpDown,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+  Clock,
+  Copy,
+  CornerDownLeft,
+  Cpu,
+  Download,
+  Ellipsis,
+  Expand,
+  ExternalLink,
+  Eye,
+  FileDiff,
+  FileImage,
+  FilePlus2,
+  FileText,
+  Folder,
+  FolderGit2,
+  FolderPlus,
+  GitBranch,
+  GitCommitHorizontal,
+  GitPullRequestArrow,
+  Globe,
+  History,
+  Hourglass,
+  Inbox,
+  Info,
+  KeyRound,
+  Layers,
+  ListTodo,
+  LockOpen,
+  type LucideIcon,
+  type LucideProps,
+  Monitor,
+  Moon,
+  OctagonX,
+  PanelLeft,
+  PanelRight,
+  Paperclip,
+  Pencil,
+  Pin,
+  Plug,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShieldQuestionMark,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  SquarePen,
+  SquareTerminal,
+  Star,
+  Sun,
+  Telescope,
+  Trash2,
+  TriangleAlert,
+  Undo2,
+  Users,
+  Wrench,
+  X,
+  Zap,
+} from "lucide-react";
+import type { JSX } from "react";
 
-function base(size: number): SVGProps<SVGSVGElement> {
-  return {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 2,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
+export type IconProps = Omit<LucideProps, "ref">;
+export type IconComponent = (props: IconProps) => JSX.Element;
+
+function icon(Glyph: LucideIcon): IconComponent {
+  return function Icon({ size = 15, strokeWidth = 1.75, ...rest }: IconProps): JSX.Element {
+    return <Glyph size={size} strokeWidth={strokeWidth} aria-hidden="true" {...rest} />;
   };
 }
 
-export function BoltIcon({ size = 13 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
-    </svg>
-  );
-}
-
-/** Slow mode: an hourglass — cheaper, lower-priority service. */
-export function HourglassIcon({ size = 13 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9s10 4 10 9" />
-    </svg>
-  );
-}
-
-/** Extended context: outward brackets — a larger window. */
-export function ExpandIcon({ size = 13 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M8 4H4v4M16 4h4v4M8 20H4v-4M16 20h4v-4" />
-    </svg>
-  );
-}
-
-export function FolderIcon({ size = 13 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M4 4h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z" />
-    </svg>
-  );
-}
-
-export function PanelLeftIcon({ size = 16 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
-    </svg>
-  );
-}
-
-export function PanelRightIcon({ size = 16 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M15 4v16" />
-    </svg>
-  );
-}
-
-export function InboxIcon({ size = 14 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M22 12h-6l-2 3h-4l-2-3H2" />
-      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-    </svg>
-  );
-}
-
-export function GearIcon({ size = 14 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z" />
-    </svg>
-  );
-}
-
-export function ChartIcon({ size = 14 }: { size?: number }): JSX.Element {
-  return (
-    <svg {...base(size)} aria-hidden="true">
-      <path d="M3 3v18h18" />
-      <path d="M7 15v3M12 10v8M17 6v12" />
-    </svg>
-  );
-}
+export const AlertIcon = icon(TriangleAlert);
+export const ArchiveIcon = icon(Archive);
+export const ArrowDownIcon = icon(ArrowDown);
+export const ArrowUpIcon = icon(ArrowUp);
+export const ArrowUpRightIcon = icon(ArrowUpRight);
+export const BoltIcon = icon(Zap);
+export const BookmarkIcon = icon(Bookmark);
+export const BotIcon = icon(Bot);
+export const BranchIcon = icon(GitBranch);
+export const ChartIcon = icon(ChartNoAxesColumn);
+export const CheckCircleIcon = icon(CircleCheck);
+export const CheckIcon = icon(Check);
+export const ChevronDownIcon = icon(ChevronDown);
+export const ChevronLeftIcon = icon(ChevronLeft);
+export const ChevronRightIcon = icon(ChevronRight);
+export const ChevronsIcon = icon(ChevronsUpDown);
+export const ClockIcon = icon(Clock);
+export const CloseIcon = icon(X);
+export const CommitIcon = icon(GitCommitHorizontal);
+export const ComposeIcon = icon(SquarePen);
+export const CopyIcon = icon(Copy);
+export const CpuIcon = icon(Cpu);
+export const DashedCircleIcon = icon(CircleDashed);
+export const DiffIcon = icon(FileDiff);
+export const DownloadIcon = icon(Download);
+export const EnterIcon = icon(CornerDownLeft);
+export const ErrorIcon = icon(CircleAlert);
+/** Extended context: a larger window. */
+export const ExpandIcon = icon(Expand);
+export const ExternalIcon = icon(ExternalLink);
+export const EyeIcon = icon(Eye);
+export const FailIcon = icon(CircleX);
+export const FileIcon = icon(FileText);
+export const FilePlusIcon = icon(FilePlus2);
+export const FolderIcon = icon(Folder);
+export const FolderPlusIcon = icon(FolderPlus);
+export const GearIcon = icon(Settings);
+export const GlobeIcon = icon(Globe);
+export const HistoryIcon = icon(History);
+/** Slow mode: cheaper, lower-priority service. */
+export const HourglassIcon = icon(Hourglass);
+export const ImageIcon = icon(FileImage);
+export const InboxIcon = icon(Inbox);
+export const InfoIcon = icon(Info);
+export const KeyIcon = icon(KeyRound);
+export const LayersIcon = icon(Layers);
+export const MonitorIcon = icon(Monitor);
+export const MoonIcon = icon(Moon);
+export const MoreIcon = icon(Ellipsis);
+export const PanelLeftIcon = icon(PanelLeft);
+export const PanelRightIcon = icon(PanelRight);
+export const PaperclipIcon = icon(Paperclip);
+export const PencilIcon = icon(Pencil);
+export const PinIcon = icon(Pin);
+export const PlugIcon = icon(Plug);
+export const PlusIcon = icon(Plus);
+export const PullRequestIcon = icon(GitPullRequestArrow);
+export const RefreshIcon = icon(RefreshCw);
+export const ReviewedIcon = icon(BadgeCheck);
+export const SearchIcon = icon(Search);
+/** Approval mode "Manual": every gated tool asks. */
+export const ShieldAskIcon = icon(ShieldQuestionMark);
+/** Approval mode "Auto edits". */
+export const ShieldCheckIcon = icon(ShieldCheck);
+export const SlidersIcon = icon(SlidersHorizontal);
+export const SparklesIcon = icon(Sparkles);
+export const StarIcon = icon(Star);
+export const StopIcon = icon(Square);
+export const StoppedIcon = icon(OctagonX);
+export const SunIcon = icon(Sun);
+export const TelescopeIcon = icon(Telescope);
+export const TerminalIcon = icon(SquareTerminal);
+export const TodoIcon = icon(ListTodo);
+export const TrashIcon = icon(Trash2);
+export const UnarchiveIcon = icon(ArchiveRestore);
+export const UndoIcon = icon(Undo2);
+/** Approval mode "Full access". */
+export const UnlockIcon = icon(LockOpen);
+export const UsersIcon = icon(Users);
+export const WorktreeIcon = icon(FolderGit2);
+export const WrenchIcon = icon(Wrench);

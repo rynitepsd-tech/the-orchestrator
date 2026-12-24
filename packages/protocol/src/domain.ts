@@ -132,7 +132,10 @@ export interface ModelInfo {
 }
 
 export interface ProviderInfo {
+  /** Provider id, e.g. "openai-codex". Identity, not display text. */
   name: string;
+  /** Proper name from OMP's catalog, e.g. "ChatGPT". */
+  displayName?: string;
   /** Whether OMP currently has usable credentials for this provider. */
   authenticated: boolean;
   /** How the credential was supplied, e.g. "oauth" | "api-key" | "env". */
@@ -144,6 +147,14 @@ export interface ProviderInfo {
    * instead of a generic "not connected".
    */
   disabledCause?: string;
+  /** What the provider wants people to know while they use it. Verbatim from OMP. */
+  notice?: string;
+  /** Where the account or grant is managed. */
+  manageUrl?: string;
+  /** Signed in, but the permission that allows model access was declined. */
+  accessOff?: boolean;
+  /** OMP has switched this provider off for now. Verbatim reason. */
+  pausedReason?: string;
   modelCount: number;
   /**
    * How this provider connects: "subscription" is a real OAuth sign-in billed
@@ -280,6 +291,11 @@ export interface ProviderQuota {
     used?: number;
     limit?: number;
     resetsAt?: string;
+    /**
+     * The provider refused a request until `resetsAt` and reports nothing
+     * else. There is no fraction to show then, only that it is limited.
+     */
+    limited?: boolean;
   }>;
   fetchedAt: string;
   /** Set when the provider does not report quota; UI shows this, not a guess. */

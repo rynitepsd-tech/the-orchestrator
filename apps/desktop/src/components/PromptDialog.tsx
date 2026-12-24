@@ -7,6 +7,8 @@
 
 import type { JSX } from "react";
 import { useState } from "react";
+import { composing } from "../lib/keys";
+import { Modal } from "./ui/Modal";
 
 export function PromptDialog({
   title,
@@ -29,36 +31,29 @@ export function PromptDialog({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={onCancel}>
-      <div
-        className="modal prompt-dialog"
-        role="dialog"
+    <Modal label={title} className="prompt-dialog" onClose={onCancel}>
+      <h3>{title}</h3>
+      <input
+        className="input"
+        value={value}
+        placeholder={placeholder}
         aria-label={title}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <h3>{title}</h3>
-        <input
-          className="input"
-          value={value}
-          placeholder={placeholder}
-          autoFocus
-          onFocus={(e) => e.target.select()}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
-            if (e.key === "Escape") onCancel();
-          }}
-        />
-        <div className="row modal-actions">
-          <span className="spacer" />
-          <button className="btn" onClick={onCancel}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" disabled={!value.trim()} onClick={submit}>
-            {submitLabel ?? "Save"}
-          </button>
-        </div>
+        autoFocus
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !composing(e)) submit();
+        }}
+      />
+      <div className="row modal-actions">
+        <span className="spacer" />
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-primary" disabled={!value.trim()} onClick={submit}>
+          {submitLabel ?? "Save"}
+        </button>
       </div>
-    </div>
+    </Modal>
   );
 }

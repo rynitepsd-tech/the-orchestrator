@@ -1,0 +1,229 @@
+/* Command palette: one field, one list, one highlight. */
+
+.modal-backdrop:has(> .palette) {
+  /* Anchored to the top, so the field stays put while the list changes size. */
+  place-items: start center;
+  padding: clamp(56px, 15vh, 150px) 32px 32px;
+  background: color-mix(in srgb, var(--scrim) 60%, transparent);
+  /* A blurred backdrop would be all that the palette's own blur can see. */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.modal.palette {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  padding: 0;
+  background: var(--bg-float);
+  -webkit-backdrop-filter: blur(32px) saturate(1.6);
+  backdrop-filter: blur(32px) saturate(1.6);
+  transform-origin: top;
+  animation-duration: 0.12s;
+}
+
+.palette-field {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  height: 54px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.palette-field > svg:first-child {
+  color: var(--text-faint);
+}
+.palette-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 16px;
+}
+.palette-field input:focus-visible {
+  outline: none;
+}
+.palette-back {
+  margin: 0 -5px;
+}
+.palette-banner {
+  flex: none;
+  margin: 8px 8px 0;
+}
+
+.palette-list {
+  /* Ends mid-row in the full command list, which says that it scrolls. */
+  max-height: 450px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+  /* Room for the heading above and the fade below a row brought into view. */
+  scroll-padding: 32px 0 12px;
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 12px);
+  mask-image: linear-gradient(to top, transparent, #000 12px);
+}
+/* Hits come and go with every key; the panel keeps its height. */
+.palette-list.history {
+  min-height: 232px;
+}
+.palette-banner + .palette-list.history {
+  min-height: 163px;
+}
+.palette-list > .empty {
+  padding: 40px 24px;
+}
+.palette-list.history > .empty {
+  max-width: 400px;
+  margin: 0 auto;
+  padding-top: 78px;
+}
+.palette-list > .empty > p {
+  margin-top: 6px;
+}
+.palette-none {
+  padding: 14px 10px 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.palette-heading {
+  padding: 12px 10px 5px;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 13.5px;
+}
+.palette-item.tall {
+  min-height: 48px;
+}
+.palette-item.selected {
+  background: var(--bg-active);
+}
+.palette-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 18px;
+  color: var(--text-muted);
+}
+.palette-item.selected .palette-icon {
+  color: var(--text);
+}
+.palette-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 27%;
+  background: var(--bg-hover);
+}
+.palette-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 18px;
+}
+.palette-label,
+.palette-detail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-detail {
+  margin-top: 1px;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+.palette-detail > svg {
+  display: inline-block;
+  vertical-align: -2px;
+}
+.palette-hint:empty {
+  display: none;
+}
+.palette-hint {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 12.5px;
+}
+
+/* Faint text loses its contrast on the highlight. */
+.palette-item.selected :is(.palette-detail, .palette-hint, .row-time, .kbd) {
+  color: var(--text-muted);
+}
+
+/* A hit is a quotation: it wraps, and only the match is loud. */
+.palette-list.history .palette-item {
+  align-items: flex-start;
+  padding-block: 9px;
+}
+.palette-list.history .palette-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 19px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.palette-list.history .palette-detail {
+  margin-top: 3px;
+}
+.palette-list mark {
+  background: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.palette-foot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 14px;
+  height: 40px;
+  padding: 0 10px 0 18px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.palette-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.palette-tip > .kbd:last-of-type {
+  margin-right: 3px;
+}
+.palette-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.palette-switch + .palette-switch {
+  margin-left: -8px;
+}
+.palette-switch:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}

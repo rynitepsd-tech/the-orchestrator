@@ -12,6 +12,7 @@ import type {
   AdvisorSeverity,
   AdvisorState,
   ApprovalMode,
+  BackgroundJob,
   ContextUsage,
   DiscoveredSession,
   EngineErrorPayload,
@@ -64,7 +65,15 @@ type TranscriptItemBase =
        */
       pickup?: "unread" | "read";
     }
-  | { kind: "assistant"; id: string; text: string; thinking: string; streaming: boolean }
+  | {
+      kind: "assistant";
+      id: string;
+      text: string;
+      thinking: string;
+      /** How long the model reasoned, when OMP measured it. */
+      thinkingMs?: number;
+      streaming: boolean;
+    }
   | {
       kind: "tool";
       id: string;
@@ -73,6 +82,10 @@ type TranscriptItemBase =
       args: Record<string, unknown>;
       output: string;
       state: "running" | "ok" | "error";
+      /** The call returned but its command carries on; the result comes later. */
+      background?: boolean;
+      /** Held up by an approval the user has not answered yet. */
+      awaiting?: boolean;
       error?: string;
       durationMs?: number;
       detail?: ToolDetail;
@@ -109,6 +122,8 @@ type TranscriptItemBase =
       kind: "approval";
       id: string;
       approvalId: string;
+      /** The tool call this holds up, when OMP says. */
+      callId?: string;
       toolName: string;
       summary: string;
       detail?: string;
@@ -160,6 +175,8 @@ export interface SessionView {
   pendingInteractions: number;
   /** The agent's live todo list (full snapshot from the todo tool). */
   todoPhases?: Array<{ name: string; tasks: TodoTaskItem[] }>;
+  /** What the agent left running, such as a dev server. */
+  jobs?: BackgroundJob[];
   /** Name of the preset this session runs with (client-side bookkeeping). */
   presetName?: string;
   /** Approval mode the session runs with; undefined = always-ask. */
@@ -169,6 +186,10 @@ export interface SessionView {
   interrupted?: boolean;
   /** Local dev-server origin seen in tool output; offers the preview pane. */
   previewUrl?: string;
+  /** The current model has a priority tier. Undefined until the worker says. */
+  fastModeAvailable?: boolean;
+  /** Fast mode may fall back to an API key here, billed per token. */
+  fastMayUseApiKey?: boolean;
   /** The current model has a slow mode (flex / low-priority tier). */
   slowModeAvailable?: boolean;
   /** OMP's live Claude usage-limit status while slow mode matters. */
@@ -190,6 +211,13 @@ export interface ComposerDraft {
   attachments: Array<{ kind: "image" | "file"; name: string; path: string }>;
 }
 
+export interface ComposerPrefill {
+  sessionId: string;
+  text: string;
+  /** Replaces the composer's attachments when given. */
+  attachments?: ComposerDraft["attachments"];
+}
+
 export type InspectorTab = "changes" | "files" | "usage" | "preview" | "history";
 
 /** A file opened for preview in the inspector, from a clicked file link. */
@@ -202,6 +230,7 @@ export interface FilePreview {
   line?: number;
 }
 export type MainView = "sessions" | "usage" | "settings" | "inbox";
+export type SettingsSection = "general" | "presets" | "providers" | "mcp" | "engine" | "about";
 
 export interface GlobalUsageState {
   records: UsageRecord[];
@@ -222,6 +251,10 @@ interface AppState {
     message: string;
     placeholder?: string;
     allowEmpty?: boolean;
+    /** Mask what is typed. */
+    secret?: boolean;
+    /** A risk to accept: ask yes or no, not for text. */
+    confirm?: boolean;
   };
   engineInfo?: {
     ompVersion: string;
@@ -250,6 +283,10 @@ interface AppState {
    */
   lastProjectPath?: string;
   changes: Record<string, GitChanges>; // keyed by projectId
+  /** The first message being written on the home screen, while another page is open. */
+  homeDraft?: ComposerDraft & { approvalMode: ApprovalMode };
+  /** The provider a sign-in is under way for. */
+  signingIn?: string;
   /** Parked composer drafts, keyed by session id (see ComposerDraft). */
   drafts: Record<string, ComposerDraft>;
 
@@ -261,6 +298,7 @@ interface AppState {
 
   // ui
   mainView: MainView;
+  settingsSection: SettingsSection;
   inspectorTab: InspectorTab;
   inspectorOpen: boolean;
   /** File shown in the inspector's preview tab (set by clicking a file link). */
@@ -275,7 +313,7 @@ interface AppState {
   /** Project path being renamed (display alias only). */
   renameProjectTarget?: string;
   /** Text handed to the composer (e.g. a rewound message returned for editing). */
-  composerPrefill?: { sessionId: string; text: string };
+  composerPrefill?: ComposerPrefill;
   transcriptJump?: { sessionId: string; entryId: string };
 
   // updater
@@ -305,8 +343,12 @@ interface AppState {
   hydrateTranscript(sessionId: string, events: ProductEvent[]): void;
   updatePrefs(patch: Partial<Prefs>): void;
   addPreset(p: SessionPreset): void;
+  /** Save a preset under a new name. It keeps its place, its default mark and its sessions. */
+  renamePreset(from: string, preset: SessionPreset): void;
   removePreset(name: string): void;
   setMainView(v: MainView): void;
+  /** Open Settings, on a given section when something links straight to it. */
+  openSettings(section?: SettingsSection): void;
   setInspectorTab(t: InspectorTab): void;
   toggleInspector(): void;
   /** Open a file in the inspector preview pane (opens the inspector if closed). */
@@ -318,12 +360,14 @@ interface AppState {
   setQuitConfirm(q?: { running: number }): void;
   setRenameTarget(id?: string): void;
   setRenameProjectTarget(path?: string): void;
-  setComposerPrefill(p?: { sessionId: string; text: string }): void;
+  setComposerPrefill(p?: ComposerPrefill): void;
   setTranscriptJump(target?: { sessionId: string; entryId: string }): void;
   /** Show the no-session home screen, remembering the departed session's folder. */
   goHome(): void;
   /** Pin the folder the next new-session surface should open on. */
   setLastProjectPath(path: string): void;
+  setHomeDraft(draft?: AppState["homeDraft"]): void;
+  setSigningIn(provider?: string): void;
   /** Record which preset a session runs with (persisted by session path). */
   setSessionPreset(id: string, presetName?: string): void;
   /** Replace a session's advisor roster after the worker confirmed it. */
@@ -366,6 +410,7 @@ export const useStore = create<AppState>((set, get) => ({
   drafts: {},
   prefs: loadPrefs(),
   mainView: "sessions",
+  settingsSection: "general",
   inspectorTab: "usage",
   // Closed by default — clicking a file link or the toggle opens it.
   inspectorOpen: false,
@@ -380,7 +425,11 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthNotice: (authNotice) => set({ authNotice }),
   setAuthPrompt: (authPrompt) => set({ authPrompt }),
   setEngineInfo: (engineInfo) => set({ engineInfo }),
-  setCatalogue: (models, providers) => set({ models, providers }),
+  setCatalogue: (models, providers) => {
+    catalogNames.clear();
+    for (const p of providers) if (p.displayName) catalogNames.set(p.name, p.displayName);
+    set({ models, providers });
+  },
   setQuotas: (quotas) => set({ quotas }),
 
   addProject: (p) =>
@@ -505,14 +554,21 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 
   setMainView: (mainView) => set({ mainView }),
+  openSettings: (section) =>
+    set((s) => ({
+      mainView: "settings",
+      settingsSection: section ?? s.settingsSection,
+      // The sheet can link here, and would otherwise cover the page.
+      newSessionOpen: false,
+    })),
   setInspectorTab: (inspectorTab) => set({ inspectorTab, inspectorOpen: true }),
-  toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
+  toggleInspector: () => set((s) => (inspectable(s) ? { inspectorOpen: !s.inspectorOpen } : {})),
   openFilePreview: (filePreview) =>
     set({ filePreview, inspectorTab: "preview", inspectorOpen: true }),
   closeFilePreview: () =>
     set((s) => ({
       filePreview: undefined,
-      inspectorTab: s.inspectorTab === "preview" ? "usage" : s.inspectorTab,
+      inspectorTab: s.inspectorTab === "preview" ? "changes" : s.inspectorTab,
     })),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setPalette: (paletteOpen, paletteMode) =>
@@ -534,6 +590,8 @@ export const useStore = create<AppState>((set, get) => ({
       };
     }),
   setLastProjectPath: (lastProjectPath) => set({ lastProjectPath }),
+  setHomeDraft: (homeDraft) => set({ homeDraft }),
+  setSigningIn: (signingIn) => set({ signingIn }),
 
   setSessionPreset: (id, presetName) =>
     set((s) => {
@@ -612,15 +670,47 @@ export const useStore = create<AppState>((set, get) => ({
       return { prefs };
     }),
 
+  renamePreset: (from, preset) =>
+    set((s) => {
+      const moved = (name?: string) => (name === from ? preset.name : name);
+      const prefs = {
+        ...s.prefs,
+        presets: s.prefs.presets
+          .filter((x) => x.name === from || x.name !== preset.name)
+          .map((x) => (x.name === from ? preset : x)),
+        defaultPreset: moved(s.prefs.defaultPreset),
+        sessionPresetByPath: Object.fromEntries(
+          Object.entries(s.prefs.sessionPresetByPath).map(([k, v]) => [k, moved(v) ?? v]),
+        ),
+      };
+      savePrefs(prefs);
+      const sessions = Object.fromEntries(
+        Object.entries(s.sessions).map(([k, v]) => [
+          k,
+          v.presetName === from ? { ...v, presetName: preset.name } : v,
+        ]),
+      );
+      return { prefs, sessions };
+    }),
+
   removePreset: (name) =>
     set((s) => {
-      const prefs = { ...s.prefs, presets: s.prefs.presets.filter((x) => x.name !== name) };
+      const presets = s.prefs.presets.filter((x) => x.name !== name);
+      const prefs = {
+        ...s.prefs,
+        presets,
+        // The home screen starts the first one when the default is gone.
+        defaultPreset: s.prefs.defaultPreset === name ? presets[0]?.name : s.prefs.defaultPreset,
+      };
       savePrefs(prefs);
       return { prefs };
     }),
 
   setDraft: (sessionId, draft) =>
     set((s) => {
+      // The composer parks its text as it leaves, also for a session that was
+      // just replaced or closed.
+      if (!s.sessions[sessionId]) return {};
       if (!draft.text && draft.attachments.length === 0) {
         if (!s.drafts[sessionId]) return {};
         const drafts = { ...s.drafts };
@@ -657,69 +747,45 @@ export const useStore = create<AppState>((set, get) => ({
           !task.answer &&
           !["complete", "blocked", "interrupted", "error"].includes(task.phase);
         const active = isActiveRunState(v.summary.runState) || unfinished;
-        // A dead worker sends no more events — settle EVERYTHING still
-        // spinning: pending turn-end markers, running tool cards, running
-        // subagents. No tool.end will ever arrive for them.
-        const needsSettle = v.transcript.some(
-          (i) =>
-            (i.kind === "turn-end" && i.pending) ||
-            (i.kind === "tool" && i.state === "running") ||
-            (i.kind === "subagent" && i.state === "running"),
-        );
-        const settled = needsSettle
-          ? v.transcript.map((i) => {
-              if (i.kind === "turn-end" && i.pending) return { ...i, pending: false };
-              if (i.kind === "tool" && i.state === "running") {
-                return { ...i, state: "error" as const, error: "Interrupted." };
-              }
-              if (i.kind === "subagent" && i.state === "running") {
-                return { ...i, state: "error" as const, error: "Interrupted." };
-              }
-              return i;
-            })
-          : v.transcript;
-        // A dead worker never closes its review window either — left open it
-        // would hide the session from the inbox forever (the inverse bug).
-        const reviewOpen = advisorsReviewing(v);
-        let advisorStates = v.advisorStates;
-        if (reviewOpen) {
-          advisorStates = { ...v.advisorStates };
-          for (const [advisorId, st] of Object.entries(advisorStates)) {
-            if (st === "reviewing") advisorStates[advisorId] = "idle";
-          }
+        const patched = settleDeadWorker(v);
+        if (v.interrupted) {
+          sessions[id] = patched;
+          continue;
         }
-        const patched =
-          reviewOpen || settled !== v.transcript
-            ? { ...v, transcript: settled, advisorStates, advisorReviewActive: false }
-            : v;
-        sessions[id] = active
-          ? {
-              ...patched,
-              tasks: unfinished
-                ? {
-                    ...patched.tasks,
-                    [task.requestId]: {
-                      ...task,
-                      phase: "interrupted",
-                      reviewStatus:
-                        task.reviewStatus === "pending" ? "incomplete" : task.reviewStatus,
-                      reviewDetail: reason,
-                    },
-                  }
-                : patched.tasks,
-              summary: {
-                ...patched.summary,
-                runState: "interrupted" as RunState,
-                taskPhase: unfinished ? "interrupted" : patched.summary.taskPhase,
-              },
-              interrupted: true,
-              pendingInteractions: 0,
-              transcript: [
-                ...patched.transcript,
-                { kind: "system", id: nextId(), text: reason, tone: "error" },
-              ],
-            }
-          : patched;
+        if (!active && v.summary.ompSessionPath) {
+          // Nothing was cut short, but the process is gone all the same. Asleep
+          // is exactly that state: the next message starts it again.
+          sessions[id] = {
+            ...patched,
+            summary: { ...patched.summary, runState: "hibernated", activity: undefined },
+          };
+          continue;
+        }
+        sessions[id] = {
+          ...patched,
+          tasks: unfinished
+            ? {
+                ...patched.tasks,
+                [task.requestId]: {
+                  ...task,
+                  phase: "interrupted",
+                  reviewStatus: task.reviewStatus === "pending" ? "incomplete" : task.reviewStatus,
+                  reviewDetail: reason,
+                },
+              }
+            : patched.tasks,
+          summary: {
+            ...patched.summary,
+            runState: "interrupted" as RunState,
+            activity: undefined,
+            taskPhase: unfinished ? "interrupted" : patched.summary.taskPhase,
+          },
+          interrupted: true,
+          transcript: [
+            ...patched.transcript,
+            { kind: "system", id: nextId(), text: reason, tone: "error" },
+          ],
+        };
       }
       return { sessions };
     }),
@@ -821,14 +887,60 @@ function lastIndex(t: TranscriptItem[], pred: (i: TranscriptItem) => boolean): n
 }
 
 /** Preserve request and source identity on both appends and authoritative replacements. */
+/**
+ * Settle everything a session still shows as running or waiting once its
+ * process is gone: no event will ever close it.
+ */
+function settleDeadWorker(v: SessionView): SessionView {
+  let changed = false;
+  const transcript = v.transcript.map((i): TranscriptItem => {
+    if (i.kind === "turn-end" && i.pending) {
+      changed = true;
+      return { ...i, pending: false };
+    }
+    if ((i.kind === "tool" || i.kind === "subagent") && i.state === "running") {
+      changed = true;
+      return {
+        ...i,
+        state: "error" as const,
+        error: "Interrupted.",
+        ...(i.kind === "tool" ? { awaiting: false } : {}),
+      } as TranscriptItem;
+    }
+    // The one that asked is gone, so nobody can take the answer.
+    if ((i.kind === "approval" || i.kind === "interaction") && i.state === "pending") {
+      changed = true;
+      return { ...i, state: "cancelled" as const };
+    }
+    return i;
+  });
+  return {
+    ...v,
+    transcript: changed ? transcript : v.transcript,
+    jobs: undefined,
+    pendingInteractions: 0,
+    advisorReviewActive: false,
+    // Left open, a review would keep the session looking busy for good.
+    advisorStates: Object.fromEntries(
+      Object.entries(v.advisorStates).map(([id, state]) => [
+        id,
+        state === "reviewing" ? "idle" : state,
+      ]),
+    ) as SessionView["advisorStates"],
+  };
+}
+
 function stampTurn(prev: SessionView, next: SessionView, e: ProductEvent): SessionView {
   if (next === prev || next.transcript === prev.transcript) return next;
   const transcript = next.transcript.map((item, index) => {
     if (item === prev.transcript[index]) return item;
+    // A command that outlives its request still belongs to it, whatever is
+    // running when its last output arrives.
+    const keeps = item.kind === "tool" || item.kind === "subagent";
     return {
       ...item,
-      turnId: e.turnId ?? item.turnId,
-      userTurnId: e.userTurnId ?? item.userTurnId,
+      turnId: keeps ? (item.turnId ?? e.turnId) : (e.turnId ?? item.turnId),
+      userTurnId: keeps ? (item.userTurnId ?? e.userTurnId) : (e.userTurnId ?? item.userTurnId),
       sourceEntryId: e.sourceEntryId ?? item.sourceEntryId,
     };
   });
@@ -857,6 +969,7 @@ function applyAssistantEnd(
           id: e.messageId,
           text: e.text,
           thinking: e.thinking ?? "",
+          thinkingMs: e.thinkingMs,
           streaming: false,
         },
       ],
@@ -870,9 +983,25 @@ function applyAssistantEnd(
     text: e.text,
     thinking:
       e.thinking ?? (t[idx] as Extract<TranscriptItem, { kind: "assistant" }>).thinking ?? "",
+    thinkingMs: e.thinkingMs,
     streaming: false,
   };
   return { ...v, transcript: copy };
+}
+
+/** Flag the tool call an approval is about, so its own row says it is waiting. */
+function markAwaiting(
+  t: TranscriptItem[],
+  callId: string | undefined,
+  awaiting: boolean,
+): TranscriptItem[] {
+  if (!callId) return t;
+  const idx = lastIndex(t, (x) => x.kind === "tool" && x.callId === callId);
+  const cur = t[idx];
+  if (cur?.kind !== "tool") return t;
+  const copy = [...t];
+  copy[idx] = { ...cur, awaiting: awaiting || undefined };
+  return copy;
 }
 
 function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): SessionView {
@@ -913,6 +1042,8 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
     }
 
     case "session.state":
+      // Asleep, the session has no worker: this is an old frame.
+      if (v.summary.runState === "hibernated") return v;
       return {
         ...v,
         summary: {
@@ -1059,7 +1190,11 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       if (idx < 0) return v;
       const copy = [...t];
       const cur = copy[idx] as Extract<TranscriptItem, { kind: "tool" }>;
-      copy[idx] = { ...cur, output: cur.output + (e.outputDelta ?? "") };
+      copy[idx] = {
+        ...cur,
+        output: e.output ?? cur.output,
+        background: e.background ?? cur.background,
+      };
       return { ...v, transcript: copy };
     }
 
@@ -1071,6 +1206,9 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       copy[idx] = {
         ...cur,
         state: e.ok ? "ok" : "error",
+        // A second end replaces the first once a backgrounded command exits.
+        background: e.background,
+        awaiting: undefined,
         output: e.output ?? cur.output,
         error: e.error,
         durationMs: e.durationMs,
@@ -1085,11 +1223,12 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
         ...v,
         pendingInteractions: v.pendingInteractions + 1,
         transcript: [
-          ...t,
+          ...markAwaiting(t, e.callId, true),
           {
             kind: "approval",
             id: e.approvalId,
             approvalId: e.approvalId,
+            callId: e.callId,
             toolName: e.toolName,
             summary: e.summary,
             detail: e.detail,
@@ -1118,7 +1257,7 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       return {
         ...v,
         pendingInteractions: Math.max(0, v.pendingInteractions - 1),
-        transcript: copy,
+        transcript: cur.kind === "approval" ? markAwaiting(copy, cur.callId, false) : copy,
       };
     }
 
@@ -1245,6 +1384,9 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
     case "todo.update":
       return { ...v, todoPhases: e.phases };
 
+    case "jobs.update":
+      return { ...v, jobs: e.jobs };
+
     case "usage.update":
       return { ...v, usage: e.breakdown };
 
@@ -1254,14 +1396,19 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
     case "session.model":
       return {
         ...v,
-        summary: { ...v.summary, model: e.model, thinkingLevel: e.thinkingLevel },
+        // No level in the event means that the session kept the one it had.
+        summary: {
+          ...v.summary,
+          model: e.model,
+          thinkingLevel: e.thinkingLevel ?? v.summary.thinkingLevel,
+        },
         transcript: [
           ...t,
           {
             kind: "system",
             id: nextId(),
             text: e.automatic
-              ? `Model changed to ${e.model}${e.reason ? ` — ${e.reason}` : ""}`
+              ? `Model changed to ${e.model}${e.reason ? `: ${e.reason}` : ""}`
               : `Model changed to ${e.model}`,
             tone: e.automatic ? "warn" : "info",
           },
@@ -1269,7 +1416,12 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       };
 
     case "session.fastMode":
-      return { ...v, summary: { ...v.summary, fastMode: e.enabled } };
+      return {
+        ...v,
+        summary: { ...v.summary, fastMode: e.enabled },
+        fastModeAvailable: e.available,
+        fastMayUseApiKey: e.mayUseApiKey,
+      };
 
     case "session.slowMode":
       return {
@@ -1316,6 +1468,7 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       // next prompt resumes from the persisted file transparently (App).
       return {
         ...v,
+        jobs: undefined,
         summary: {
           ...v.summary,
           runState: "hibernated",
@@ -1327,7 +1480,7 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
           {
             kind: "system",
             id: nextId(),
-            text: "Session hibernated to free memory — it wakes on your next message.",
+            text: "Asleep to free memory. It wakes on your next message.",
             tone: "info",
           },
         ],
@@ -1335,11 +1488,13 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
 
     case "session.failed": {
       const task = activeTask(v);
-      const phase = e.error.kind === "engine" ? "interrupted" : "error";
+      const died = e.error.kind === "engine";
+      const phase = died ? "interrupted" : "error";
+      const settled = died ? settleDeadWorker(v) : v;
       return {
-        ...v,
+        ...settled,
         error: e.error,
-        interrupted: e.error.kind === "engine" ? true : v.interrupted,
+        interrupted: died ? true : v.interrupted,
         tasks:
           task && !task.answer
             ? {
@@ -1353,7 +1508,10 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
               }
             : v.tasks,
         summary: { ...v.summary, taskPhase: task && !task.answer ? phase : v.summary.taskPhase },
-        transcript: [...t, { kind: "system", id: nextId(), text: e.error.message, tone: "error" }],
+        transcript: [
+          ...settled.transcript,
+          { kind: "system", id: nextId(), text: e.error.message, tone: "error" },
+        ],
       };
     }
 
@@ -1365,7 +1523,8 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       // model, which error) — e.g. `Advisor "Architect" unavailable for …: 401`.
       // A tail-identical notice is a double-applied event, not news.
       const prev = t[t.length - 1];
-      if (prev?.kind === "system" && prev.text === e.message) return v;
+      // A command's output is what was asked for, so it shows each time.
+      if (e.source !== "command" && prev?.kind === "system" && prev.text === e.message) return v;
       return {
         ...v,
         transcript: [
@@ -1381,6 +1540,8 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
     }
 
     case "session.finished": {
+      // A worker that is gone has nothing more to say: this is an old frame.
+      if (v.summary.runState === "hibernated") return v;
       // Run fate may interrupt work, but never authorizes publication.
       const task = activeTask(v);
       const failurePhase =
@@ -1419,6 +1580,7 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
 
 /** Format a token count compactly: 84_213 -> "84.2k". */
 export function fmtTokens(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
@@ -1457,7 +1619,7 @@ export function runStateLabel(s: RunState, activity?: string): string {
     case "streaming":
       return "Responding";
     case "tool":
-      return activity ? `Running ${activity}` : "Running tool";
+      return activity || "Running a tool";
     case "waiting":
       return "Needs input";
     case "stopping":
@@ -1469,7 +1631,7 @@ export function runStateLabel(s: RunState, activity?: string): string {
     case "error":
       return "Failed";
     case "hibernated":
-      return "Hibernated";
+      return "Asleep";
   }
 }
 
@@ -1478,6 +1640,28 @@ export function advisorsReviewing(v: SessionView): boolean {
   const task = activeTask(v);
   if (task) return !task.answer && ["reviewing", "revising", "finalizing"].includes(task.phase);
   return v.advisorReviewActive || Object.values(v.advisorStates).some((st) => st === "reviewing");
+}
+
+/**
+ * No process is left behind this session, so it has to be started again before
+ * it can take a message. One that was only stopped still has its worker, along
+ * with whatever that keeps running.
+ */
+export function workerGone(v: SessionView): boolean {
+  return Boolean(v.interrupted) || v.summary.runState === "hibernated";
+}
+
+/** Whether the inspector has something to show: a session, or a linked file. */
+export function inspectable(s: {
+  mainView: MainView;
+  visibleSessionId?: string;
+  sessions: Record<string, SessionView>;
+  filePreview?: FilePreview;
+  inspectorTab: InspectorTab;
+}): boolean {
+  if (s.mainView !== "sessions" && s.mainView !== "inbox") return false;
+  if (s.visibleSessionId && s.sessions[s.visibleSessionId]) return true;
+  return Boolean(s.filePreview) && s.inspectorTab === "preview";
 }
 
 /** The newest user request, regardless of its execution/review fate. */
@@ -1542,10 +1726,21 @@ const TRANSPORT_NAMES: Record<string, string> = {
   completions: "Completions",
 };
 
+/** Names OMP's own catalogue gives its providers, once it has loaded. */
+const catalogNames = new Map<string, string>();
+
 /** Vendor half of an OMP provider id: `openai-codex` -> `openai`. */
 export function providerVendor(p: string): string {
   const dash = p.indexOf("-");
   return dash > 0 ? p.slice(0, dash) : p;
+}
+
+/**
+ * Whether a provider's sign-in ran out. OMP reports that as a code; any other
+ * cause is a sentence of its own, such as a login only the CLI can open.
+ */
+export function signInExpired(cause?: string): boolean {
+  return Boolean(cause && /expired|refresh|revoked|invalid/i.test(cause));
 }
 
 /**
@@ -1556,6 +1751,8 @@ export function providerVendor(p: string): string {
  * "Openai-codex" and made a user's main provider look like something foreign.
  */
 export function providerLabel(p: string): string {
+  const known = catalogNames.get(p);
+  if (known) return known;
   const vendor = providerVendor(p);
   const name = VENDOR_NAMES[vendor] ?? vendor.charAt(0).toUpperCase() + vendor.slice(1);
   if (vendor === p) return name;

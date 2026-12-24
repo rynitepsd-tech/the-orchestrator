@@ -2,7 +2,9 @@ import hljs from "highlight.js/lib/common";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
-import "./styles.css";
+import { applyTheme } from "./lib/theme";
+import { useStore } from "./store";
+import "./styles/index.css";
 
 // The vendored OMP tool renderers look for exactly `globalThis.hljs` and fall
 // back to monochrome when absent — one assignment lights up syntax colors in
@@ -21,6 +23,9 @@ import "./vendor/tool-views.generated.js";
 // take the files they want.
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
+
+// Before the first render, so the window never flashes the wrong theme.
+applyTheme(useStore.getState().prefs.theme);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

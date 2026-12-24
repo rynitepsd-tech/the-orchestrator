@@ -50,9 +50,10 @@ builds and then fails at runtime inside the packaged bundle.
 
 Check, in order:
 
-1. `@oh-my-pi/pi-coding-agent` in the engine package resolves to the pinned version (`18.4.2` as
-   of 0.9.0 — the exact string is in `packages/engine/package.json` and
-   `packages/omp-adapter/package.json`, which must agree).
+1. `@oh-my-pi/pi-coding-agent` in the engine package resolves to the pinned version (`19.8.14` at
+   the time of writing; the exact string is in `packages/engine/package.json` and
+   `packages/omp-adapter/package.json`, which must agree). Every other `@oh-my-pi/*` dependency
+   (`pi-utils`, and in the adapter `pi-ai` and `pi-catalog`) carries the same version.
 2. `OMP_VERSION` in `scripts/build-engine.ts` matches that version exactly. The constant is what the
    build prints and what the smoke test asserts against.
 3. `scripts/smoke-packaged.ts` asserts the same version in its `reports the pinned OMP version`
@@ -63,8 +64,8 @@ Check, in order:
    `packageManager: bun@1.4.5`. The engine binary embeds the Bun that compiled it, and OMP's CLI
    entry (re-entered for every helper process) refuses to start on an older one, so the build
    machine's Bun is what matters — `BUN_VERSION` in both workflows.
-6. `apps/desktop/src/vendor/tool-views.generated.js` was built from the pinned OMP
-   (`bun scripts/build-tool-views.ts <upstream checkout>`); `omp-pin.test.ts` checks its stamp.
+6. `apps/desktop/src/vendor/tool-views.generated.js` is the bundle from the installed OMP package
+   (`bun scripts/build-tool-views.ts` copies it); `omp-pin.test.ts` compares the two.
 
 If the pin moves, re-read [OMP_COMPATIBILITY.md](./OMP_COMPATIBILITY.md) and re-verify the integration
 surface listed there before releasing. Upstream is a fast-moving project and the coupling is tight.
@@ -91,9 +92,9 @@ What each step is for:
 | `bun install` | Restore the workspace from `bun.lock`, including the native addon package. | Clean install, no lockfile churn. |
 | `bun run typecheck` | `tsc --build --force` across the workspace. | No errors. |
 | `bun test` | Usage de-duplication, concurrency, adapter, and protocol suites. The concurrency suite drives a local mock provider speaking the OpenAI SSE wire format. No real API credits are spent. | All passing, zero failures. |
-| `bun run build:engine` | `bun build --compile` of the engine sidecar into `resources/engine/`, then explicit `codesign`, then copies the native addon beside it. | `orchestrator-engine` (~120 MB) and `pi_natives.darwin-arm64.node` (~117 MB) in `resources/engine/`. |
+| `bun run build:engine` | `bun build --compile` of the engine sidecar into `resources/engine/`, then explicit `codesign`, then copies the native addon beside it. | `orchestrator-engine` (over 100 MB) and `pi_natives.darwin-arm64.node` (~138 MB) in `resources/engine/`. |
 | `bunx tauri build` | Builds the Vite frontend, compiles the Rust binary, and bundles `resources/engine` into the app as `Contents/Resources/engine`. | `The Orchestrator.app` and `The Orchestrator_<version>_aarch64.dmg` under `apps/desktop/src-tauri/target/release/bundle/`. |
-| `bun run scripts/smoke-packaged.ts` | Drives the engine **inside the built app**. | 32/32 checks passed. |
+| `bun run scripts/smoke-packaged.ts` | Drives the engine **inside the built app**. | 34/34 checks passed. |
 
 The engine build must run before `tauri build`. `tauri.conf.json` declares
 `"resources": { "../../../resources/engine": "engine" }`, so the bundler copies whatever is in that
@@ -109,13 +110,20 @@ and cannot resolve at bundle time; removing the flags breaks the compile.
 `scripts/smoke-packaged.ts` is the only test that exercises the shipping artifact. It catches the
 class of failure that does not exist in a source checkout: a missing native addon, an architecture
 mismatch, a bundler-stripped dynamic import, or config discovery that only worked from the repo. Its
-32 checks cover engine architecture against the host, addon presence beside the binary, OMP's
+34 checks cover engine architecture against the host, addon presence beside the binary, OMP's
 re-entry into the engine binary (an invocation with arguments must run OMP's CLI), boot to
 `engine.ready`, the reported OMP version, OMP agent-directory discovery, model registry load,
 provider resolution from existing credentials, project open, session discovery, the approval bridge
 (a gated tool call actually stops and waits for `approval.respond`), reviewed answer publication
-and its retained evidence, transcript replay on resume, session fork, shutdown ack, and clean exit — all driven against the engine binary inside the built
-`.app`, not the source tree.
+and its retained evidence, replies during and after a shell command, transcript replay on resume,
+a fork that leaves exactly one new session behind, shutdown ack, and clean exit. All of it is driven
+against the engine binary inside the built `.app`, not the source tree.
+
+The "keeps answering after a shell command" check takes 25 seconds on purpose. The first shell
+command of a session starts OMP's per-user daemon, and the session then talks to it through a
+worker thread of the engine binary. When that thread cannot start, every request of the session
+stalls for ten seconds, again and again, and only in the compiled engine
+(see [OMP_COMPATIBILITY.md](./OMP_COMPATIBILITY.md#re-entry-into-the-engine-binary)).
 
 It accepts an app path as its first argument, which is how you test a DMG-installed copy:
 
@@ -148,10 +156,10 @@ bun run build:engine -- --target=both
 | Target | Bun target | Native addon file |
 |---|---|---|
 | `arm64` | `bun-darwin-arm64` | `pi_natives.darwin-arm64.node` |
-| `x64` | `bun-darwin-x64` | `pi_natives.darwin-x64-baseline.node` |
+| `x64` | `bun-darwin-x64` | `pi_natives.darwin-x64.node` |
 
 Cross-target builds need the matching addon package installed at **the pinned OMP version**, for
-example `bun add -d @oh-my-pi/pi-natives-darwin-x64@18.4.2`. The script fails loudly with that
+example `bun add -d @oh-my-pi/pi-natives-darwin-x64@19.8.14`. The script fails loudly with that
 exact hint when the addon is missing. The version in that command must match the pin everywhere it
 appears in the repo — `@oh-my-pi/pi-coding-agent` in `packages/engine/package.json` and
 `packages/omp-adapter/package.json`, the `OMP_VERSION` constant in `scripts/build-engine.ts`, and
@@ -472,7 +480,7 @@ Constraints that must hold:
 - [ ] `bun run build:engine` — engine plus matching `.node` present in `resources/engine/`.
 - [ ] `bunx tauri build` — `.app` and `.dmg` produced.
 - [ ] `file -b` agrees on architecture for the Rust binary and the engine sidecar.
-- [ ] `bun run scripts/smoke-packaged.ts` — 32/32, run against the DMG-installed app.
+- [ ] `bun run scripts/smoke-packaged.ts` — 34/34, run against the DMG-installed app.
 - [ ] `bun run validate:live` — live validation passes against configured providers (optional but
       recommended before a release: primary/advisor/multi-advisor/subagent/resume/concurrent/fork).
 - [ ] `shasum -a 256` computed; `SHA256SUMS.txt` written.

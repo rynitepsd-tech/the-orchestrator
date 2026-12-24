@@ -46,6 +46,8 @@ interface OmpUsage {
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { total?: number };
+  /** The provider finished without reporting tokens: counts and cost are unknown, not zero. */
+  tokensMissing?: boolean;
 }
 
 function num(v: unknown): number {
@@ -82,7 +84,8 @@ export interface UsageRecordAttribution {
  * Returns null when the message carries no usage (e.g. a synthetic message),
  * so callers never fabricate a zero-token record. Cost goes through
  * `reportedCost`, so an unpriced zero on a response that spent tokens is
- * stored as unknown, not free.
+ * stored as unknown, not free. The same goes for a response whose tokens the
+ * provider never reported (`tokensMissing`, OMP 19.x): its zeros mean unknown.
  */
 export function usageRecordFromMessage(
   message: any,
@@ -103,7 +106,7 @@ export function usageRecordFromMessage(
     outputTokens: num(u.output),
     cacheReadTokens: num(u.cacheRead),
     cacheWriteTokens: num(u.cacheWrite),
-    cost: u.cost?.total,
+    cost: u.tokensMissing === true ? undefined : u.cost?.total,
     completedAt:
       typeof message.timestamp === "number" ? new Date(message.timestamp).toISOString() : undefined,
     source: r.source,

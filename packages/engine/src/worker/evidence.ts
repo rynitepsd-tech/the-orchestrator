@@ -109,26 +109,48 @@ function commandResult(
   outcome: string;
 } {
   const details = result.ompResult?.details;
-  const asynchronous = details?.async !== undefined;
+  // `running` on the result of a call that moved to the background, then
+  // `completed`, `failed` or `cancelled` on the frame that settles it.
+  const job = details?.async === undefined ? undefined : object(details.async)?.state;
   const timedOut = details?.timedOut === true;
-  const failed =
-    !result.ok ||
-    result.ompResult?.isError === true ||
-    timedOut ||
-    object(details?.async)?.state === "failed";
-  if (timedOut || asynchronous) {
+  if (job === "cancelled" && !timedOut) {
+    return { status: "unknown", outcome: "Command was stopped before it finished." };
+  }
+  const failed = !result.ok || result.ompResult?.isError === true || timedOut || job === "failed";
+  if (timedOut) {
     return {
-      status: failed ? "failed" : "unknown",
-      outcome: timedOut
-        ? "Command timed out; no successful completion was observed."
-        : "Background execution is not a completed synchronous command; its eventual outcome is not established here.",
+      status: "failed",
+      outcome: "Command timed out; no successful completion was observed.",
     };
   }
-  // Pinned OMP 18.1.11 BashTool.#buildCompletedResult omits exitCode for zero.
-  // All completed routes include wallTimeMs and the effective timeout setting;
-  // missing exit status and aborts throw, timeouts/error exits are error results,
-  // and background launches carry details.async. Do not extend this inference
-  // to generic invocation success, prose, or result-less legacy records.
+  if (!failed) {
+    // Since 19.4.10 `bun test &` returns the shell's own zero while the check
+    // still runs, and names what it left behind in `backgroundJobs`.
+    const children = Array.isArray(details?.backgroundJobs) && details.backgroundJobs.length > 0;
+    if (
+      result.background === true ||
+      children ||
+      (details?.async !== undefined && job !== "completed")
+    ) {
+      return {
+        status: "unknown",
+        outcome:
+          "Background execution is not a completed synchronous command; its eventual outcome is not established here.",
+      };
+    }
+    if (details?.outputIncomplete === true) {
+      return {
+        status: "unknown",
+        outcome: "The shell lost the end of this command's output, so its result cannot be read.",
+      };
+    }
+  }
+  // BashTool.#buildCompletedResult (still true on 19.8.14) omits exitCode for
+  // zero. All completed routes include wallTimeMs and the effective timeout
+  // setting; missing exit status and aborts throw, timeouts/error exits are
+  // error results, and work that is still running is handled above. Do not
+  // extend this inference to generic invocation success, prose, or
+  // result-less legacy records.
   const completedBash =
     result.detail?.kind === "bash" &&
     details !== undefined &&
@@ -154,6 +176,20 @@ function commandResult(
   };
 }
 
+/**
+ * Since 19.1 the shell also runs OMP's own tools (`read`, MCP servers…) as
+ * commands. A run that dispatched those and started no other program checked
+ * nothing. `access` is `execute` as soon as one did, and also for a tool that
+ * runs code, so anything that could have been a check stays on record.
+ */
+function onlyDispatchedTools(details: Record<string, unknown> | undefined): boolean {
+  return (
+    Array.isArray(details?.toolCommands) &&
+    details.toolCommands.length > 0 &&
+    details.access !== "execute"
+  );
+}
+
 /** Observes the SDK's tools. Git is queried for revision metadata, never to run checks. */
 export class EvidenceTracker {
   readonly #cwd: string;
@@ -162,6 +198,12 @@ export class EvidenceTracker {
   // fast command has already finished. Only metadata is read at this boundary.
   #pending = new Map<string, Observation>();
   #active = new Set<string>();
+  /**
+   * Calls that returned while their command carries on, by call id. They end a
+   * second time once it exits, possibly after the next request has started, so
+   * the request they belong to is remembered here.
+   */
+  #backgrounded = new Map<string, string>();
   #records = new Map<string, VerificationEvidence>();
 
   constructor(cwd: string) {
@@ -191,14 +233,19 @@ export class EvidenceTracker {
       return;
     }
     const at = new Date().toISOString();
-    const key = `${requestId}:${event.callId}`;
+    const key =
+      (event.type === "tool.start" ? undefined : this.#backgrounded.get(event.callId)) ??
+      `${requestId}:${event.callId}`;
     if (event.type === "tool.start") {
       const overlapping = this.#active.size > 0;
       this.#active.add(key);
       // A concurrently executing tool can mutate the workspace between
       // samples. Do not assign either call a stable starting baseline.
+      // A command that moved to the background keeps the baseline it had: later
+      // tools started after it, and a change they make shows in the comparison.
       if (overlapping) {
-        for (const observation of this.#pending.values()) {
+        for (const [other, observation] of this.#pending) {
+          if (!this.#active.has(other)) continue;
           observation.before = {
             detail: "Concurrent tool execution prevents a stable starting workspace baseline.",
           };
@@ -233,14 +280,23 @@ export class EvidenceTracker {
     }
     const pending = this.#pending.get(key);
     if (event.type === "tool.update") {
-      if (pending && event.outputDelta)
-        pending.output = bounded(pending.output + event.outputDelta.slice(0, MAX_OUTPUT));
+      if (pending && event.output) pending.output = bounded(event.output);
       return;
     }
+    const details = event.ompResult?.details;
+    // Only a call whose own command moved to the background ends again. One
+    // that merely left children behind (`cmd &`) is over: what they do later
+    // arrives as a separate job, not as this call.
+    const endsAgain = event.background === true && object(details?.async)?.state === "running";
     this.#active.delete(key);
-    this.#pending.delete(key);
+    if (endsAgain && pending) this.#backgrounded.set(event.callId, key);
+    else {
+      this.#pending.delete(key);
+      this.#backgrounded.delete(event.callId);
+    }
     // Bash's normalized detail can recover a missed start without inventing a baseline.
     if (!pending && event.detail?.kind !== "bash") return;
+    if ((pending?.kind ?? "command") === "command" && onlyDispatchedTools(details)) return;
     const observation: Observation = pending ?? {
       requestId,
       kind: "command",
@@ -289,7 +345,7 @@ export class EvidenceTracker {
     ]
       .filter(Boolean)
       .join(" ");
-    const id = `evidence:${requestId}:${event.callId}`;
+    const id = `evidence:${observation.requestId}:${event.callId}`;
     this.#records.set(id, {
       id,
       requestId: observation.requestId,

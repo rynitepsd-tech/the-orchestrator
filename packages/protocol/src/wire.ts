@@ -88,6 +88,10 @@ export type EngineLifecycleEvent =
       promptId?: string;
       placeholder?: string;
       allowEmpty?: boolean;
+      /** Mask what is typed. */
+      secret?: boolean;
+      /** Set for a risk the user has to accept: ask yes or no, not for text. */
+      confirm?: boolean;
     };
 
 export const ENGINE_STAGES = [
@@ -124,6 +128,8 @@ export interface RequestPayloads {
   "providers.quota": { refresh?: boolean };
   "providers.login": { provider: string; method?: string; apiKey?: string };
   "providers.loginAnswer": { promptId: string; answer?: string; cancel?: boolean };
+  /** Stop a sign-in that is under way, also while it only waits for the browser. */
+  "providers.loginCancel": { provider: string };
   "providers.logout": { provider: string; accountId?: string };
 
   "project.open": { path: string };
@@ -184,6 +190,8 @@ export interface RequestPayloads {
   };
   "session.abort": { sessionId: SessionId };
   "session.compact": { sessionId: SessionId };
+  /** Stop one background job from `jobs.update`. */
+  "session.job.cancel": { sessionId: SessionId; jobId: string };
   /** User messages that can serve as rewind targets, in conversation order. */
   "session.rewindPoints": { sessionId: SessionId };
   /**
@@ -279,8 +287,10 @@ export interface ResponsePayloads {
   "models.list": { models: ModelInfo[] };
   "providers.list": { providers: ProviderInfo[] };
   "providers.quota": { quotas: ProviderQuota[] };
-  "providers.login": { ok: boolean; message?: string; requiresBrowser?: string };
+  /** `notice` is something to read after signing in, e.g. how prompts may be used. */
+  "providers.login": { ok: boolean; message?: string; requiresBrowser?: string; notice?: string };
   "providers.loginAnswer": { ok: boolean };
+  "providers.loginCancel": { ok: boolean };
   "providers.logout": { ok: boolean; message?: string };
 
   "project.open": { project: import("./domain").ProjectInfo };
@@ -299,7 +309,12 @@ export interface ResponsePayloads {
   };
   "attachments.store": { path: string };
   "session.rewindPoints": { points: Array<{ entryId: string; text: string }> };
-  "session.rewind": { cancelled: boolean; editorText?: string };
+  "session.rewind": {
+    cancelled: boolean;
+    editorText?: string;
+    /** Images that were attached to the message, saved so they can be sent again. */
+    attachments?: Array<{ kind: "image"; path: string; name: string }>;
+  };
   "project.ship": {
     branch: string;
     createdBranch: boolean;
@@ -329,6 +344,7 @@ export interface ResponsePayloads {
   "session.prompt": { accepted: true; mode: "started" | "steered" | "queued" };
   "session.abort": { aborted: boolean };
   "session.compact": { ok: boolean };
+  "session.job.cancel": { ok: boolean };
   "session.fork": { session: SessionSummary };
   "session.setModel": { ok: boolean; model: string };
   /** ok=false means the current model has no fast/priority tier to toggle. */
@@ -349,18 +365,31 @@ export interface ResponsePayloads {
   "approval.respond": { ok: boolean };
   "extension.ui.respond": { ok: boolean };
 
-  "slash.list": { commands: Array<{ name: string; description?: string; source: string }> };
+  "slash.list": {
+    commands: Array<{
+      /** Without the slash. */
+      name: string;
+      description?: string;
+      source: string;
+      group: "command" | "skill" | "extension" | "prompt";
+      /** What to type after it, e.g. "[focus]". */
+      hint?: string;
+    }>;
+  };
 
   "mcp.status": {
     servers: Array<{
       name: string;
       status: "connected" | "connecting" | "disconnected";
+      /** e.g. "stdio" or "http". */
+      transport?: string;
       toolCount?: number;
+      tools?: string[];
       source?: string;
       error?: string;
     }>;
   };
-  "mcp.reconnect": { ok: boolean; status?: string };
+  "mcp.reconnect": { ok: boolean; status?: string; error?: string };
 
   "usage.session": { breakdown: UsageBreakdown };
   "usage.query": { records: UsageRecord[]; breakdown: UsageBreakdown };
@@ -439,6 +468,7 @@ export const REQUEST_TYPES = [
   "providers.quota",
   "providers.login",
   "providers.loginAnswer",
+  "providers.loginCancel",
   "providers.logout",
   "project.open",
   "project.environment",
@@ -464,6 +494,7 @@ export const REQUEST_TYPES = [
   "session.prompt",
   "session.abort",
   "session.compact",
+  "session.job.cancel",
   "session.rewindPoints",
   "session.rewind",
   "session.fork",

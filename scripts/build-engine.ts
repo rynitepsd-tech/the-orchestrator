@@ -22,13 +22,14 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { ENGINE_BUILD_FLAGS } from "./lib";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "resources", "engine");
 const ENTRY = join(ROOT, "packages", "engine", "src", "main.ts");
 
 /** OMP version this build is pinned to. Must match package.json exactly. */
-const OMP_VERSION = "19.0.1";
+const OMP_VERSION = "19.8.14";
 
 interface Target {
   key: "arm64" | "x64";
@@ -48,7 +49,7 @@ const TARGETS: Target[] = [
     key: "x64",
     bunTarget: "bun-darwin-x64",
     nativePkg: "@oh-my-pi/pi-natives-darwin-x64",
-    nativeFile: "pi_natives.darwin-x64-baseline.node",
+    nativeFile: "pi_natives.darwin-x64.node",
   },
 ];
 
@@ -110,18 +111,7 @@ for (const t of wanted) {
       "build",
       "--compile",
       `--target=${t.bunTarget}`,
-      // Optional heavy deps that are not needed by the desktop engine and
-      // cannot be resolved at bundle time.
-      "--external",
-      "omp-legacy-pi-modules",
-      "--external",
-      "fastembed",
-      "--external",
-      "onnxruntime-node",
-      "--define",
-      'process.env.PI_COMPILED="true"',
-      "--define",
-      'process.env.ORCHESTRATOR_COMPILED="1"',
+      ...ENGINE_BUILD_FLAGS,
       "--outfile",
       outfile,
       ENTRY,

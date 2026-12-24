@@ -1,10 +1,30 @@
 /**
- * Helpers shared by the operational scripts (packaged smoke, live validation,
- * stress matrix). Deliberately tiny: the scripts are the product here.
+ * Helpers shared by the operational scripts (engine build, packaged smoke, live
+ * validation, stress matrix). Deliberately tiny: the scripts are the product
+ * here.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/**
+ * `bun build --compile` flags for the engine. Shared with the test that
+ * compiles it, so the test cannot pass on a build nobody ships.
+ */
+export const ENGINE_BUILD_FLAGS = [
+  // Optional heavy deps that are not needed by the desktop engine and
+  // cannot be resolved at bundle time.
+  "--external",
+  "omp-legacy-pi-modules",
+  "--external",
+  "fastembed",
+  "--external",
+  "onnxruntime-node",
+  "--define",
+  'process.env.PI_COMPILED="true"',
+  "--define",
+  'process.env.ORCHESTRATOR_COMPILED="1"',
+];
 
 export interface CheckResult {
   name: string;

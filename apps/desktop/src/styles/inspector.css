@@ -1,0 +1,976 @@
+/* The right-hand column: changes, files, history, usage, file preview. */
+
+.inspector {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
+.inspector-header {
+  container: inspector-header / inline-size;
+  gap: 4px;
+  padding: 0 10px 0 9px;
+}
+
+/* --- tabs ---------------------------------------------------------------- */
+
+.insp-tabs {
+  display: flex;
+  gap: 1px;
+  min-width: 0;
+}
+.insp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+.insp-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+/* Room on the label's side only, so no icon shifts when the selection moves. */
+.insp-tab[aria-selected="true"] {
+  padding-right: 9px;
+  background: var(--bg-active);
+  color: var(--text);
+}
+/* Narrow, only the current tab spells itself out. */
+@container inspector-header (max-width: 489px) {
+  .insp-tab:not([aria-selected="true"]) > .insp-tab-label {
+    display: none;
+  }
+}
+
+/* --- panels: a fixed bar, then what scrolls -------------------------------- */
+
+.insp-body,
+.insp-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.insp-body[hidden] {
+  display: none;
+}
+.insp-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 4px 11px 11px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.insp-bar-text {
+  flex: 1;
+  min-width: 0;
+}
+.insp-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 19px;
+}
+.insp-bar-title > svg {
+  color: var(--text-faint);
+}
+.insp-bar-sub {
+  display: flex;
+  gap: 4px;
+  margin-top: 1px;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+.insp-bar-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 2px 12px 12px;
+}
+.insp-bar-search .input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.insp-clear {
+  position: absolute;
+  right: 4px;
+}
+.insp-bar-search .search:has(> .insp-clear) {
+  --clear-space: 32px;
+}
+.insp-bar-search .input {
+  padding-right: var(--clear-space, 10px);
+}
+.insp-spin > svg {
+  animation: spin 0.8s linear infinite;
+}
+.insp-scroll {
+  /* Holds absolutely placed children, or they would stretch the window. */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 8px 24px;
+  overflow-y: auto;
+}
+.insp-scroll > .banner {
+  margin: 4px 4px 10px;
+}
+.insp-banner {
+  flex: none;
+  margin: 10px 12px 2px;
+}
+.insp-heading,
+.quota-heading {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.insp-note {
+  padding: 10px 8px 0;
+  line-height: 1.5;
+}
+/* Most of these last a few milliseconds: only the slow ones should be seen. */
+.insp-loading {
+  padding: 8px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  animation: fade-in 0.2s 0.25s backwards;
+}
+.insp-empty {
+  display: grid;
+  justify-items: center;
+  padding: 64px 28px;
+  font-size: 12.5px;
+}
+.insp-empty > svg {
+  margin-bottom: 10px;
+}
+.insp-empty > strong {
+  margin-bottom: 2px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.insp-empty > .btn {
+  margin-top: 12px;
+}
+
+/* A path reads name first; the folder gives way before the name does. */
+.insp-file {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.insp-file-name,
+.insp-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Right-to-left only so the ellipsis lands at the start; bdi keeps the text itself in order. */
+.insp-path {
+  direction: rtl;
+  text-align: left;
+}
+/* The name never shares the shortfall: losing half a pixel would cost it its extension. */
+.insp-file-name {
+  flex: none;
+  max-width: 100%;
+}
+.insp-file > .insp-path {
+  flex: 1 1 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.insp-mark {
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.insp-meter {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-active);
+}
+.insp-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--text-muted);
+  transition: width 0.3s var(--ease);
+}
+.insp-meter.high > span {
+  background: var(--warn);
+}
+.insp-meter.critical > span {
+  background: var(--danger);
+}
+
+/* --- changes ---------------------------------------------------------------- */
+
+/* The top gap belongs to the first row, so an open file's row can stick to the very top. */
+.insp-scroll.chg {
+  padding-top: 0;
+}
+.chg-all,
+.chg-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding-left: 8px;
+  border-radius: 7px;
+}
+.chg-all {
+  margin: 8px 0 2px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.chg-all input:indeterminate {
+  border-color: transparent;
+  background-color: var(--accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' stroke='white' stroke-width='3.4' stroke-linecap='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E");
+}
+.chg-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chg-row {
+  gap: 4px;
+  transition: background 0.1s;
+}
+.chg-row:hover {
+  background: var(--bg-hover);
+}
+/* The name stays in view while its diff scrolls. */
+.chg-list > .open > .chg-row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+}
+.chg-list > .open > .chg-row:hover {
+  background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg);
+}
+.chg-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  /* With the row's gap this lines up with the heading, and gives the focus ring room. */
+  padding: 0 8px 0 6px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.chg-open:focus-visible,
+.ftree-row:focus-visible,
+.hist-hit-open:focus-visible {
+  outline-offset: -2px;
+}
+.chg-open .diffstat {
+  flex: none;
+}
+.chg-diff {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 4px 14px;
+}
+.chg-diff > .hint {
+  padding: 0 5px;
+}
+.chg-diff .diff {
+  max-height: none;
+  font-size: 12px;
+}
+/* Git's own preamble ("diff --git", "index", "---", "+++") repeats the row above.
+   Only hidden, so what gets copied is still a patch that applies. */
+.chg-diff .diff-lines:has(> .l-hunk) > div:not(.l-hunk, .l-hunk ~ div) {
+  display: none;
+}
+/* Lines are missing between two hunks, so there is a gap between them here too. */
+.chg-diff .l-hunk ~ .l-hunk {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.chg-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  flex: none;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.chg-hint {
+  display: flex;
+  gap: 8px;
+  padding: 0 4px;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.chg-hint > span {
+  text-wrap: balance;
+}
+.chg-hint > svg {
+  margin-top: 2px;
+}
+.chg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.chg-actions > .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chg-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.chg-result > svg {
+  margin-top: 2px;
+  color: var(--ok);
+}
+.chg-result-body {
+  flex: 1;
+  min-width: 0;
+}
+.chg-result-body > .hint + .hint {
+  margin-top: 3px;
+}
+.chg-result > .btn {
+  align-self: center;
+}
+.chg-foot .banner {
+  max-height: 180px;
+  overflow: auto;
+}
+.chg-conflicts {
+  white-space: pre-wrap;
+}
+
+/* --- files --------------------------------------------------------------------- */
+
+.ftree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  transition: background 0.1s;
+}
+.ftree-row:hover {
+  background: var(--bg-hover);
+}
+.ftree-row.on {
+  background: var(--bg-active);
+}
+.ftree-row > svg {
+  color: var(--text-faint);
+}
+.ftree-row.dir {
+  color: var(--text-muted);
+}
+
+/* --- file preview ----------------------------------------------------------------- */
+
+.fview-line {
+  flex: none;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.fview-open {
+  display: flex;
+  flex: none;
+}
+.fview-open > :first-child {
+  border-radius: 7px 0 0 7px;
+}
+.fview-open > :last-child {
+  margin-left: -1px;
+  padding: 0 5px;
+  border-radius: 0 7px 7px 0;
+  color: var(--text-muted);
+}
+.fview-body {
+  padding: 0;
+  overflow: auto;
+}
+.fview-body.fill {
+  display: flex;
+}
+.fview-body > .insp-loading {
+  padding: 14px 16px;
+}
+.fview-body > .insp-note {
+  position: sticky;
+  left: 0;
+  width: fit-content;
+  padding: 0 16px 24px;
+}
+.fview-markdown {
+  padding: 18px 18px 32px;
+}
+.fview-markdown .md {
+  font-size: 13.5px;
+}
+.fview-image {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 24px 16px;
+  background: var(--bg-sunken);
+}
+.fview-image img {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.fview-pdf {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.code-lines {
+  max-height: none;
+  padding: 0;
+  color: var(--text);
+}
+.chg-diff .code-lines {
+  font-size: 12px;
+}
+.code-lines.plain {
+  padding: 12px 16px;
+}
+/* The panel scrolls both ways, so its scrollbar is always in reach. */
+.fview-body > .code-lines {
+  overflow: visible;
+}
+.code-lines-inner {
+  width: max-content;
+  min-width: 100%;
+  padding: 10px 0 24px;
+}
+.code-surface > .code-lines > .code-lines-inner {
+  padding: 8px 0;
+}
+.code-line {
+  display: flex;
+  padding-right: 24px;
+}
+/* Numbers hold still while long lines scroll beneath them. */
+.code-line-no {
+  position: sticky;
+  left: 0;
+  flex: none;
+  box-sizing: content-box;
+  width: max(2ch, var(--digits));
+  padding: 0 14px 0 16px;
+  background: var(--bg);
+  color: var(--text-faint);
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.code-surface .code-line-no {
+  padding: 0 12px;
+  background: var(--bg-sunken);
+}
+.code-line.marked {
+  background: var(--accent-soft);
+}
+.code-line.marked > .code-line-no {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
+  color: var(--accent-text);
+}
+
+/* --- history ------------------------------------------------------------------------- */
+
+.hist-scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 29px;
+}
+.hist-scope > .segmented {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.hist-scope > .hint {
+  white-space: nowrap;
+  padding-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.hist {
+  padding: 10px 16px 24px;
+}
+.hist > section + section {
+  margin-top: 16px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.hist .banner {
+  margin: 8px -4px;
+}
+.hist .insp-empty {
+  padding: 32px 20px 20px;
+}
+.hist-hit {
+  position: relative;
+  padding: 9px 8px 6px;
+  margin: 0 -8px 2px;
+  border-radius: 9px;
+  transition:
+    background 0.1s,
+    opacity 0.15s;
+}
+.hist-hit:hover {
+  background: var(--bg-hover);
+}
+/* The answer to an earlier query, while the next one is on its way. */
+.hist-stale > .hist-hit {
+  opacity: 0.55;
+}
+.hist-hit-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  width: 100%;
+}
+/* The whole result opens it; the buttons below sit above this. */
+.hist-hit-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9px;
+}
+.hist-hit-open:focus-visible {
+  outline: none;
+}
+.hist-hit-open:focus-visible::after {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.hist-hit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.hist-hit-head time,
+.hist-hit-foot,
+.hist-decision-foot {
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+.hist-hit-head time {
+  flex: none;
+}
+.hist-hit-text {
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.hist-hit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+}
+.hist-hit-foot > .btn {
+  position: relative;
+  z-index: 1;
+  margin: 0 -8px 0 auto;
+}
+.hist-sourced {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+}
+.hist-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 26px;
+}
+.hist-intro {
+  line-height: 1.5;
+  text-wrap: balance;
+}
+.hist-notice {
+  display: flex;
+  gap: 7px;
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.hist-notice > svg {
+  margin-top: 2px;
+  color: var(--ok);
+}
+.hist-draft {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0 20px;
+}
+.hist-draft .field {
+  margin: 0;
+}
+/* Fields line up with the search field, words with words. */
+.hist-draft .input {
+  width: calc(100% + 8px);
+  margin: 0 -4px;
+}
+.hist-draft-actions {
+  margin-right: -4px;
+}
+.hist-draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.hist-decision {
+  padding: 14px 0 9px;
+  overflow-wrap: anywhere;
+}
+.hist-decision + .hist-decision {
+  border-top: 1px solid var(--border);
+}
+.hist-decision h4 {
+  font-size: 13px;
+  font-weight: 500;
+}
+.hist-decision > p {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.hist-decision-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px -5px 0 0;
+}
+.hist-decision-foot > span {
+  flex: 1;
+}
+.hist-decision-foot > .icon-btn {
+  color: var(--text-faint);
+}
+.hist-decision-foot > .icon-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.hist-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 10px 0 5px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.hist-confirm > div {
+  flex: 1 1 100%;
+}
+
+/* --- usage --------------------------------------------------------------------------------- */
+
+.insp-usage {
+  container: insp-usage / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 8px 16px 28px;
+}
+.insp-usage .hint {
+  line-height: 1.5;
+}
+.insp-usage :is(.insp-heading, .quota-heading) {
+  margin-bottom: 6px;
+}
+.insp-usage-hero {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.insp-usage-hero strong {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 32px;
+}
+.insp-usage-hero span {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.insp-meter + .hint {
+  margin-top: 8px;
+}
+/* Who spent it: blue is the primary agent, teal the advisors. */
+.insp-usage-share {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 10px 0 8px;
+}
+.insp-usage-share > span {
+  min-width: 3px;
+  border-radius: 2px;
+}
+.insp-usage-share > :first-child {
+  border-radius: 4px 2px 2px 4px;
+}
+.insp-usage-share > :last-child {
+  border-radius: 2px 4px 4px 2px;
+}
+.insp-usage-share > :only-child {
+  border-radius: 4px;
+}
+.insp-usage-key {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+}
+.insp-usage-share .primary,
+.insp-usage-key.primary {
+  background: var(--accent);
+}
+.insp-usage-share .advisor,
+.insp-usage-key.advisor {
+  background: var(--teal);
+}
+.insp-usage-share .subagent,
+.insp-usage-key.subagent {
+  background: var(--text-faint);
+}
+.insp-usage-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.insp-usage-table th,
+.insp-usage-table td {
+  height: 28px;
+  padding: 0;
+  font-weight: 400;
+  text-align: left;
+}
+.insp-usage-table td,
+.insp-usage-table thead th + th {
+  width: 66px;
+  text-align: right;
+}
+.insp-usage-table td {
+  color: var(--text-muted);
+}
+/* At its narrowest, the names need the room more than the gap between the numbers does. */
+@container insp-usage (max-width: 270px) {
+  .insp-usage-table td,
+  .insp-usage-table thead th + th {
+    width: 59px;
+  }
+}
+.insp-usage-table thead th {
+  height: 22px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.insp-usage-table tbody:has(+ tfoot) > tr:last-child > * {
+  height: 34px;
+  padding-bottom: 6px;
+}
+.insp-usage-table tfoot :is(th, td) {
+  height: 34px;
+  border-top: 1px solid var(--border);
+  color: var(--text);
+  font-weight: 550;
+}
+.insp-usage-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.insp-usage-detail {
+  color: var(--text-faint);
+}
+
+/* Provider limits: here, and on the Usage page. */
+.quota-section {
+  container: quota / inline-size;
+}
+.quota-section .hint {
+  line-height: 1.5;
+}
+.quota-providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 20px 32px;
+  margin: 8px 0 14px;
+}
+.quota-provider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 10px;
+}
+.quota-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.quota-account {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+.quota-window {
+  display: grid;
+  gap: 5px;
+}
+.quota-window-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.quota-reset {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.quota-value {
+  flex: none;
+  min-width: 34px;
+  margin-left: auto;
+  color: var(--text);
+  text-align: right;
+}
+.quota-reset + .quota-value {
+  margin-left: 0;
+}
+@container quota (max-width: 220px) {
+  .quota-reset {
+    display: none;
+  }
+}
+
+/* --- saved message ----------------------------------------------------------------------------- */
+
+.modal.srcview {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  padding: 0;
+  overflow: hidden;
+}
+.srcview-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 18px 14px 14px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.srcview-text {
+  flex: 1;
+  min-width: 0;
+}
+.srcview-text h2 {
+  overflow-wrap: anywhere;
+}
+.srcview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.srcview-meta > span:not(.project-tile) + span::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--text-faint);
+}
+.srcview-body {
+  flex: 1;
+  min-height: 0;
+  padding: 20px 22px 24px;
+  overflow-y: auto;
+}
+.srcview > .banner {
+  flex: none;
+  margin: 0 14px 12px;
+}
+.srcview-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 12px 22px;
+  border-top: 1px solid var(--border);
+}
+.srcview-foot > .hint {
+  flex: 1 1 200px;
+}

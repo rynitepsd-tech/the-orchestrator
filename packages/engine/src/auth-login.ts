@@ -18,8 +18,13 @@
  *   re-invoking `onPrompt` and re-emitting a lifecycle frame. That loop is how
  *   a single Connect click could pin a CPU and grow the event pipe without
  *   bound. Cancellation goes through the flow's AbortSignal instead.
+ * - Some providers may close an account that is used from a third-party tool.
+ *   OMP asks people to accept that first (18.18+) and goes on only when the
+ *   answer is "yes". The question reaches the UI with `confirm` set, so it can
+ *   be asked with buttons; anything but that word still stops the sign-in.
  */
 import { randomUUID } from "node:crypto";
+import type { OAuthPrompt } from "@orchestrator/omp-adapter";
 
 export interface AuthLifecycleEvent {
   type: "engine.auth";
@@ -30,6 +35,10 @@ export interface AuthLifecycleEvent {
   promptId?: string;
   placeholder?: string;
   allowEmpty?: boolean;
+  /** Mask what is typed. */
+  secret?: boolean;
+  /** A risk to accept. The answer that accepts it is "yes". */
+  confirm?: boolean;
 }
 
 interface OmpAuthInfo {
@@ -38,11 +47,11 @@ interface OmpAuthInfo {
   instructions?: string;
 }
 
-interface OmpPrompt {
-  message?: string;
-  placeholder?: string;
-  allowEmpty?: boolean;
-}
+/** What a person reads after stopping a sign-in. No failure, so nothing is added to it. */
+export const SIGN_IN_CANCELLED = "Sign-in was cancelled.";
+
+/** The last line of OMP's risk question, which tells a terminal user what to type. */
+const TYPE_YES = /\s*Type "yes" to accept the risk and continue\s*$/;
 
 export interface LoginController {
   /** The controller object handed to OMP's AuthStorage.login. */
@@ -50,7 +59,7 @@ export interface LoginController {
     signal: AbortSignal;
     onAuth: (info: OmpAuthInfo) => void;
     onProgress: (message: string) => void;
-    onPrompt: (prompt: OmpPrompt) => Promise<string>;
+    onPrompt: (prompt: OAuthPrompt) => Promise<string>;
   };
   /**
    * Rejects with a clean, user-facing error when the flow is cancelled from
@@ -63,7 +72,18 @@ export interface LoginController {
    * Returns false when the promptId is unknown or already answered.
    */
   answerPrompt: (promptId: string, answer: string | undefined, cancel: boolean) => boolean;
+  /** Stop the whole flow, also while it only waits for the browser. */
+  cancel: () => void;
+  /**
+   * Take typed answers out of a text. OMP puts the provider's whole reply in
+   * the error for a refused key, and some providers quote the key there. A key
+   * without a known shape would pass the general redaction into the log.
+   */
+  scrub: (text: string) => string;
 }
+
+/** Shorter answers are words like "yes", not credentials. */
+const MIN_TYPED_SECRET = 8;
 
 export function createLoginController(
   provider: string,
@@ -79,6 +99,12 @@ export function createLoginController(
   failure.catch(() => {});
 
   const pendingPrompts = new Map<string, (answer: string) => void>();
+  const typed = new Set<string>();
+  const scrub = (text: string): string => {
+    let out = text;
+    for (const answer of typed) out = out.replaceAll(answer, "[redacted]");
+    return out;
+  };
 
   // Upstream retry loops must never flood the event pipe: identical
   // consecutive frames are collapsed. Prompt frames carry a fresh promptId
@@ -91,20 +117,28 @@ export function createLoginController(
     emitLifecycle(e);
   };
 
+  const cancelFlow = (): void => {
+    // Tear the whole flow down through its signal; a prompt that is still open
+    // stays parked (a rejection would spin OMP's retry loop).
+    rejectFailure(Object.assign(new Error(SIGN_IN_CANCELLED), { kind: "auth" }));
+    abort.abort();
+  };
+
   return {
     failure,
+    cancel: cancelFlow,
+    scrub,
 
     answerPrompt: (promptId, answer, cancel) => {
       const resolve = pendingPrompts.get(promptId);
       if (!resolve) return false;
       pendingPrompts.delete(promptId);
       if (cancel) {
-        // Tear the whole flow down through its signal; the prompt promise
-        // itself stays parked (a rejection would spin OMP's retry loop).
-        rejectFailure(Object.assign(new Error("Sign-in was cancelled."), { kind: "auth" }));
-        abort.abort();
+        cancelFlow();
         return true;
       }
+      const value = answer?.trim() ?? "";
+      if (value.length >= MIN_TYPED_SECRET) typed.add(value);
       resolve(answer ?? "");
       return true;
     },
@@ -125,7 +159,12 @@ export function createLoginController(
       },
 
       onProgress: (message) => {
-        emit({ type: "engine.auth", provider, status: "progress", message: String(message) });
+        emit({
+          type: "engine.auth",
+          provider,
+          status: "progress",
+          message: scrub(String(message)),
+        });
       },
 
       onPrompt: (prompt) => {
@@ -134,6 +173,8 @@ export function createLoginController(
         // OMP awaits each prompt, so this should never trigger.
         if (pendingPrompts.size >= 4) return new Promise<string>(() => {});
         const promptId = randomUUID();
+        const confirm = prompt?.riskAcknowledgement === true;
+        const message = String(prompt?.message ?? "This provider needs a value to continue.");
         return new Promise<string>((resolve) => {
           pendingPrompts.set(promptId, resolve);
           emit({
@@ -141,9 +182,11 @@ export function createLoginController(
             provider,
             status: "prompt",
             promptId,
-            message: String(prompt?.message ?? "This provider needs a value to continue."),
+            message: confirm ? message.replace(TYPE_YES, "") : message,
             placeholder: prompt?.placeholder ? String(prompt.placeholder) : undefined,
             allowEmpty: prompt?.allowEmpty === true,
+            secret: prompt?.secret === true || undefined,
+            confirm: confirm || undefined,
           });
         });
       },

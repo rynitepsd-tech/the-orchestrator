@@ -123,6 +123,14 @@ export function redactValue<T>(value: T, depth = 0): T {
   return out as unknown as T;
 }
 
+/**
+ * Hide a private key whose last line is missing, because the text was cut there
+ * or is still being printed: the block pattern needs both ends to match.
+ */
+export function hideOpenKey(text: string): string {
+  return text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*$/, REDACTED);
+}
+
 /** Truncate FIRST, then redact — the size cap is the ReDoS guard, so the
  * regexes must only ever see capped input. */
 export function sanitizeOutput(
@@ -134,7 +142,7 @@ export function sanitizeOutput(
   }
   const buf = Buffer.from(text, "utf8").subarray(0, maxBytes);
   return {
-    output: `${redactText(buf.toString("utf8"))}\n… output truncated …`,
+    output: `${hideOpenKey(redactText(buf.toString("utf8")))}\n… output truncated …`,
     truncated: true,
   };
 }

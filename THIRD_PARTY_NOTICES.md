@@ -2,7 +2,7 @@
 
 The Orchestrator is distributed under the MIT licence (see [LICENSE](LICENSE)). The
 distributed application — `The Orchestrator.app`, packaged as
-`The Orchestrator_0.1.0_aarch64.dmg` — is not composed solely of Orchestrator source.
+`The Orchestrator_<version>_aarch64.dmg` — is not composed solely of Orchestrator source.
 It bundles third-party software, chiefly OhMyPi (OMP), the Bun runtime, and a native
 Rust addon, all compiled into or copied alongside the shipped engine binary.
 
@@ -25,31 +25,31 @@ via the published npm SDK, not vendored source and not a fork.
 
 - Project: OhMyPi (OMP)
 - Upstream: <https://github.com/can1357/oh-my-pi>
-- Version embedded: **19.0.1**
+- Version embedded: **19.8.14**
 - Licence: MIT
 - Copyright (c) 2025 Mario Zechner
 - Copyright (c) 2025-2026 Can Bölük
 - Copyright (c) 2026 Stencil Labs, Inc.
 
-The direct dependency is `@oh-my-pi/pi-coding-agent@19.0.1`. That package pulls in
+The direct dependency is `@oh-my-pi/pi-coding-agent@19.8.14`. That package pulls in
 sibling packages from the same upstream project and the same release train, all at
-version 19.0.1 and all under the same MIT licence. The set resolved for this build is:
+version 19.8.14 and all under the same MIT licence. The set resolved for this build is:
 
 | Package | Version |
 | --- | --- |
-| `@oh-my-pi/pi-coding-agent` | 19.0.1 |
-| `@oh-my-pi/pi-agent-core` | 19.0.1 |
-| `@oh-my-pi/pi-ai` | 19.0.1 |
-| `@oh-my-pi/pi-catalog` | 19.0.1 |
-| `@oh-my-pi/pi-mnemopi` | 19.0.1 |
-| `@oh-my-pi/pi-tui` | 19.0.1 |
-| `@oh-my-pi/pi-utils` | 19.0.1 |
-| `@oh-my-pi/pi-wire` | 19.0.1 |
-| `@oh-my-pi/omptype` | 19.0.1 |
-| `@oh-my-pi/omp-stats` | 19.0.1 |
-| `@oh-my-pi/snapcompact` | 19.0.1 |
-| `@oh-my-pi/pi-natives` | 19.0.1 |
-| `@oh-my-pi/pi-natives-darwin-arm64` | 19.0.1 |
+| `@oh-my-pi/pi-coding-agent` | 19.8.14 |
+| `@oh-my-pi/pi-agent-core` | 19.8.14 |
+| `@oh-my-pi/pi-ai` | 19.8.14 |
+| `@oh-my-pi/pi-catalog` | 19.8.14 |
+| `@oh-my-pi/pi-mnemopi` | 19.8.14 |
+| `@oh-my-pi/pi-tui` | 19.8.14 |
+| `@oh-my-pi/pi-utils` | 19.8.14 |
+| `@oh-my-pi/pi-wire` | 19.8.14 |
+| `@oh-my-pi/omptype` | 19.8.14 |
+| `@oh-my-pi/omp-stats` | 19.8.14 |
+| `@oh-my-pi/snapcompact` | 19.8.14 |
+| `@oh-my-pi/pi-natives` | 19.8.14 |
+| `@oh-my-pi/pi-natives-darwin-arm64` | 19.8.14 |
 
 Because this code is redistributed inside the `.app`, the full licence text is
 reproduced below.
@@ -84,7 +84,7 @@ SOFTWARE.
 
 OMP ships a compiled Rust N-API addon. On Apple Silicon this is
 `pi_natives.darwin-arm64.node` (approximately 117 MB), taken from
-`@oh-my-pi/pi-natives-darwin-arm64@19.0.1`. It is published by the same upstream
+`@oh-my-pi/pi-natives-darwin-arm64@19.8.14`. It is published by the same upstream
 project under the same MIT licence. Its own `LICENSE` names two of the three
 holders above — Copyright (c) 2025-2026 Can Bölük and Copyright (c) 2026
 Stencil Labs, Inc. — and that notice is reproduced by the MIT text above.
@@ -118,8 +118,8 @@ requires Bun >= 1.4.4.
 
 | Component | Licence | Shipped in the `.app`? |
 | --- | --- | --- |
-| `@oh-my-pi/pi-coding-agent` and siblings (19.0.1) | MIT | Bundled — compiled into the engine binary |
-| `@oh-my-pi/pi-natives-darwin-arm64` (19.0.1) | MIT | Bundled — `.node` addon beside the engine binary |
+| `@oh-my-pi/pi-coding-agent` and siblings (19.8.14) | MIT | Bundled — compiled into the engine binary |
+| `@oh-my-pi/pi-natives-darwin-arm64` (19.8.14) | MIT | Bundled — `.node` addon beside the engine binary |
 | Bun runtime (Oven) | MIT | Bundled — inside the `bun --compile` executable |
 | `@tauri-apps/api` | Apache-2.0 OR MIT | Bundled — in the built frontend |
 | `@tauri-apps/plugin-dialog` | Apache-2.0 OR MIT | Bundled |
@@ -130,7 +130,8 @@ requires Bun >= 1.4.4.
 | `react` | MIT | Bundled — in the built frontend |
 | `react-dom` | MIT | Bundled — in the built frontend |
 | `zustand` | MIT | Bundled — in the built frontend |
-| OMP tool-view bundle (`<omp-tool-view>`, built from OMP's `packages/collab-web` source by `scripts/build-tool-views.ts`) | MIT | Bundled — in the built frontend; carries its own copies of `react` / `react-dom` and `katex` |
+| `lucide-react` (interface icons) | ISC, with some icons MIT (Feather) | Bundled — in the built frontend; notices in [3.1](#31-lucide-icons) |
+| OMP tool-view bundle (`<omp-tool-view>`, `dist/tool-views.js` of `@oh-my-pi/pi-coding-agent`, copied in by `scripts/build-tool-views.ts`) | MIT | Bundled — in the built frontend; carries its own copies of `react` / `react-dom` and `katex` |
 | `katex` (inside the tool-view bundle) | MIT | Bundled — in the built frontend |
 | `@tauri-apps/cli` | Apache-2.0 OR MIT | Build-time only |
 | `vite` and `@vitejs/plugin-react` | MIT | Build-time only |
@@ -152,12 +153,64 @@ Three modules are deliberately excluded from the compiled engine via
 `--external omp-legacy-pi-modules`, `--external fastembed` and
 `--external onnxruntime-node`; their code is therefore not redistributed in the `.app`.
 
+### 3.1 Lucide icons
+
+The interface icons come from [Lucide](https://github.com/lucide-icons/lucide), shipped inside
+the built frontend. Its licence, which also covers the icons derived from Feather, is reproduced
+in full:
+
+```
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ---
 
 ## 4. Platform scope
 
 The only artifacts built and tested today are Apple Silicon (`aarch64`):
-`The Orchestrator_0.1.0_aarch64.dmg` and `The Orchestrator.app`. The build script
+`The Orchestrator_<version>_aarch64.dmg` and `The Orchestrator.app`. The build script
 accepts `--target=x64` for Intel, but no Intel artifact has been built or tested, and
 the corresponding `@oh-my-pi/pi-natives-darwin-x64` addon has not been exercised.
 Windows and Linux are not supported, and the Linux and Windows `pi-natives` packages

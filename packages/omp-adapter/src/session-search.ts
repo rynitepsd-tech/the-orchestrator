@@ -14,6 +14,31 @@ function sameProject(session: DiscoveredSession, projectKey: string): boolean {
   return canonicalPath(session.projectPath ?? session.cwd) === projectKey;
 }
 
+/**
+ * `/skill:<name> …`: OMP stores the whole skill file as a custom message. What
+ * the user typed, which is what the transcript shows, is in its details.
+ */
+function skillPrompt(entry: unknown): TextEntry | undefined {
+  const e = entry as {
+    type?: unknown;
+    customType?: unknown;
+    attribution?: unknown;
+    id?: unknown;
+    timestamp?: unknown;
+    details?: { prompt?: unknown };
+  } | null;
+  if (e?.type !== "custom_message" || e.customType !== "skill-prompt" || e.attribution !== "user")
+    return;
+  const text = e.details?.prompt;
+  if (typeof e.id !== "string" || !e.id || typeof text !== "string" || !text.trim()) return;
+  return {
+    id: e.id,
+    role: "user",
+    text,
+    at: typeof e.timestamp === "string" ? e.timestamp : undefined,
+  };
+}
+
 function textEntry(entry: unknown): TextEntry | undefined {
   if (
     !entry ||
@@ -40,16 +65,21 @@ function textEntry(entry: unknown): TextEntry | undefined {
       ? message.content
       : Array.isArray(message.content)
         ? message.content
-            .flatMap((part: unknown) =>
-              part &&
-              typeof part === "object" &&
-              "type" in part &&
-              part.type === "text" &&
-              "text" in part &&
-              typeof part.text === "string"
-                ? [part.text]
-                : [],
-            )
+            .flatMap((part: unknown) => {
+              if (!part || typeof part !== "object" || !("type" in part)) return [];
+              if (part.type === "text" && "text" in part && typeof part.text === "string")
+                return [part.text];
+              // Narration is shown as part of the answer, so it can be found there.
+              if (
+                part.type === "thinking" &&
+                "narration" in part &&
+                part.narration === true &&
+                "thinking" in part &&
+                typeof part.thinking === "string"
+              )
+                return [part.thinking];
+              return [];
+            })
             .join("\n")
         : "";
   if (!text.trim()) return;
@@ -155,7 +185,7 @@ async function scanSession(
         if (!visit(answer)) break;
         continue;
       }
-      const text = textEntry(entry);
+      const text = textEntry(entry) ?? skillPrompt(entry);
       if (text && !visit(text)) break;
     }
     return incomplete || !verified;

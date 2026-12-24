@@ -41,6 +41,12 @@ import type { EngineServer } from "./server";
 
 const projectDecisions = new ProjectDecisionStore();
 
+/**
+ * Commands that never reach a model. They go through while its provider is
+ * signed out: `/model` is how a session gets away from one.
+ */
+const ANSWERED_LOCALLY = /^\s*\/(?:models?|context|usage|rename)(?:\s|$)/;
+
 /** Symlink-resolved project roots of live sessions — the read allowlist. */
 function liveProjectRoots(m: EngineServer["manager"]): string[] {
   const roots = new Set<string>();
@@ -135,6 +141,9 @@ export async function handleRequest(
           p.cancel === true,
         ),
       };
+
+    case "providers.loginCancel":
+      return { ok: m.cancelLogin(String(p.provider)) };
 
     case "providers.logout":
       return m.logout(String(p.provider));
@@ -352,12 +361,16 @@ export async function handleRequest(
     // --- one session -------------------------------------------------------
     case "session.prompt": {
       // The supervisor serializes prompt pickup with shipping/integration.
-      await m.assertSessionProvidersUsable(String(p.sessionId));
+      if (!ANSWERED_LOCALLY.test(String(p.text ?? "")) || p.attachments)
+        await m.assertSessionProvidersUsable(String(p.sessionId));
       return m.route(String(p.sessionId), "session.prompt", p) as never;
     }
 
     case "session.abort":
       return m.route(String(p.sessionId), "session.abort", p) as never;
+
+    case "session.job.cancel":
+      return m.route(String(p.sessionId), "session.job.cancel", p) as never;
 
     case "session.compact":
       return m.route(String(p.sessionId), "session.compact", p) as never;
