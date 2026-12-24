@@ -164,6 +164,8 @@ Where each transition comes from:
 
 - `starting`, `thinking`, `streaming`, `tool`, and `idle` are mapped from upstream activity.
   A raw `agent_end` does not publish an answer. The worker owns the final execution outcome.
+- After the agent stops, a request that still waits for a command or a subagent stays `thinking`
+  with the activity "Waiting for background work", so that Stop remains in reach.
 - `queued` and `stopping` are set by the worker's command loop when it accepts a prompt or
   begins an abort.
 - `interrupted` is set by the abort path, or by the supervisor when a worker process dies.
@@ -388,6 +390,9 @@ Disposal runs outermost-first and never leaves an orphan:
    `Promise.allSettled`s every `shutdown()`, so one hung worker cannot block the rest.
 6. If the stdin loop ends without a shutdown request (the supervisor died), the worker falls
    out of its read loop and still runs `await session.dispose().catch(() => {})` before exit.
+7. Before every one of these exits `stopBackgroundCommands` ends what the session left running,
+   dev servers and the commands of subagents included. Since 19.4.10 OMP leaves that to its host.
+   Stop ends only what the request waits for, and a worker with jobs does not hibernate.
 
 `session.dispose()` is safe to call unconditionally here precisely because of the one-session-
 per-process rule: upstream's `AgentLifecycleManager.global().dispose()` reaps across sessions,

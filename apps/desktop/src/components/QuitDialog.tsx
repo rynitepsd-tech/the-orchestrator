@@ -20,8 +20,8 @@ export function QuitDialog({
         {running} session{running === 1 ? " is" : "s are"} still running
       </h2>
       <p>
-        Quitting stops their current work. Every transcript is saved, and you can resume each
-        session later.
+        Quitting stops their work, and any dev server a session left running. Every transcript is
+        saved, and you can resume each session later.
       </p>
       <div className="row modal-actions">
         <span className="spacer" />

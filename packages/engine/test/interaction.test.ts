@@ -10,8 +10,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ProductEvent } from "@orchestrator/protocol";
 import { useHarness, waitFor } from "./harness";
+import { script } from "./mock-provider";
 
-const h = useHarness({ prefix: "orch-appr", modelIds: ["mock-alpha", "mock-bravo", "mock-appr"] });
+const h = useHarness({
+  prefix: "orch-appr",
+  modelIds: ["mock-alpha", "mock-bravo", "mock-appr", "mock-script"],
+});
 const { eventsFor, eventsOfType, finishedFor, makeProject } = h;
 
 function approvalsFor(sessionId: string) {
@@ -202,5 +206,31 @@ describe("transcript replay", () => {
     );
     expect(tail.events.length).toBe(0);
     expect(tail.sequence).toBe(full.sequence);
+  }, 60_000);
+
+  test("a command's output is kept once, however often it is updated", async () => {
+    const { sessionId } = await h.manager.create({
+      projectPath: makeProject("updates"),
+      title: "Updates",
+      model: "mockprov/mock-script",
+      advisors: [],
+      approvalMode: "yolo",
+    });
+    const command = "for i in 1 2 3 4 5 6; do echo line-$i; sleep 0.4; done";
+    const text = script({ calls: [{ name: "bash", args: { command } }] });
+    await h.manager.route(sessionId, "session.prompt", { sessionId, text });
+    expect(await waitFor(() => finishedFor(sessionId).length > 0)).toBe(true);
+
+    const sent = h.eventsOfType(sessionId, "tool.update");
+    expect(sent.length).toBeGreaterThan(1);
+    const { events, sequence } = await h.manager.route<{
+      events: ProductEvent[];
+      sequence: number;
+    }>(sessionId, "session.transcript", { sessionId });
+    expect(sequence).toBe(events.length);
+    const { callId, output } = sent.at(-1)!;
+    const call = events.filter((e) => "callId" in e && e.callId === callId);
+    expect(call.map((e) => e.type)).toEqual(["tool.start", "tool.update", "tool.end"]);
+    expect(call[1]).toMatchObject({ output });
   }, 60_000);
 });

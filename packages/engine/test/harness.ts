@@ -31,6 +31,14 @@ export interface HarnessOptions {
 
 type EventOf<T extends ProductEvent["type"]> = Extract<ProductEvent, { type: T }>;
 
+/**
+ * A worker inherits this process's environment, and OMP offers every provider
+ * it finds a key for. A model name in a test prompt could then match a real
+ * model and send the prompt there.
+ */
+const CREDENTIAL = /^(AWS|AZURE|GOOGLE|GCLOUD|CLOUDSDK)_|_(API_KEY|KEY|TOKEN|SECRET)$/;
+for (const name of Object.keys(process.env)) if (CREDENTIAL.test(name)) delete process.env[name];
+
 export class Harness {
   /** Assigned by `beforeAll`. */
   manager!: RuntimeManager;

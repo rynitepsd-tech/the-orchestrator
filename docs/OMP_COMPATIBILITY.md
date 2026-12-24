@@ -270,7 +270,9 @@ actually changes.
   (`builtin-commands.ts`): `/compact`, `/context`, `/usage`, `/todo`, `/reload` and `/rename`
   through `executeAcpBuiltinSlashCommand`, and `/model`, `/fast` and `/slow` itself, because the app
   has to hear of those and OMP's `/slow` writes to the user's global config on Claude. The others
-  assume a terminal or replace the session file, so they are not offered.
+  assume a terminal or replace the session file, so they are not offered. `session.compact` (the
+  menu) takes the same path as a typed `/compact`: it is refused while work is running, where
+  calling OMP's `compact()` would abort that work first. The result arrives as a notice.
 - **Skills by name.** `/skill:<name>` is not loaded by `session.prompt()` either. The worker builds
   the skill's prompt with OMP's functions. OMP stores it as a custom message that holds the whole
   skill file, so the transcript and session search read what was typed from `details.prompt`.

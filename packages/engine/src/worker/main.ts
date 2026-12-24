@@ -160,6 +160,29 @@ const startedAtMs = Date.now();
 const HISTORY_CAP = 20_000;
 const history: ProductEvent[] = [];
 let historyBase = 0; // local sequence of history[0]
+/** Local sequence of each running call's latest `tool.update`. */
+const latestUpdate = new Map<string, number>();
+
+/**
+ * An update carries the whole output so far, and a long build sends hundreds.
+ * The newest one takes the place of the one before it.
+ */
+function remember(event: ProductEvent): void {
+  if (event.type === "tool.update") {
+    const at = (latestUpdate.get(event.callId) ?? -1) - historyBase;
+    if (at >= 0) {
+      history[at] = event;
+      return;
+    }
+    latestUpdate.set(event.callId, historyBase + history.length);
+  } else if (event.type === "tool.end") latestUpdate.delete(event.callId);
+  history.push(event);
+  const excess = history.length - HISTORY_CAP;
+  if (excess > 0) {
+    history.splice(0, excess);
+    historyBase += excess;
+  }
+}
 
 /**
  * Turn identity, carried on every event.
@@ -217,11 +240,7 @@ const emit = (event: ProductEvent) => {
     ...(event.type === "task.updated" ? { userTurnId: event.task.requestId } : {}),
   };
   if (event.type === "session.model") announcedModel = event.model;
-  history.push(stamped);
-  if (history.length > HISTORY_CAP) {
-    history.splice(0, history.length - HISTORY_CAP);
-    historyBase += 1;
-  }
+  remember(stamped);
   out({
     protocolVersion: PROTOCOL_VERSION,
     sequence: ++seq,
@@ -331,6 +350,12 @@ function onAbort(signal: AbortSignal | undefined, cancel: () => void): void {
   else signal?.addEventListener("abort", cancel, { once: true });
 }
 
+/** The effort the user chose, "auto" included, or none while the model's default applies. */
+function chosenThinkingLevel(): string | undefined {
+  const level = session.configuredThinkingLevel();
+  return level === "inherit" ? undefined : level;
+}
+
 /** The model the host was last told about; `emit` keeps it. */
 let announcedModel: string | undefined;
 
@@ -345,7 +370,14 @@ function announceModel(reason: string): void {
   if (!model) return;
   const key = `${model.provider}/${model.id}`;
   if (key === announcedModel) return;
-  emit({ type: "session.model", sessionId: boot.sessionId, model: key, automatic: true, reason });
+  emit({
+    type: "session.model",
+    sessionId: boot.sessionId,
+    model: key,
+    thinkingLevel: chosenThinkingLevel(),
+    automatic: true,
+    reason,
+  });
 }
 
 const OMP = await import("@oh-my-pi/pi-coding-agent");
@@ -1482,7 +1514,7 @@ async function switchModel(
     type: "session.model",
     sessionId: boot.sessionId,
     model: key,
-    thinkingLevel,
+    thinkingLevel: chosenThinkingLevel(),
     automatic: false,
   });
   emitModelModes();
@@ -2324,7 +2356,9 @@ async function handle(req: any): Promise<unknown> {
 
       const nowBusy = ownedRun || Boolean(s.isStreaming);
       if (nowBusy && req.payload.whenBusy === "reject") throw new Error("Session is busy");
-      if (nowBusy && req.payload.whenBusy !== "queue") {
+      // During /compact the request that waits for it has not begun, so there
+      // is nothing to steer yet.
+      if (nowBusy && req.payload.whenBusy !== "queue" && !exclusiveCommand) {
         if (stopped)
           throw new Error(
             "The stopped run is still settling. Start a new request after it settles.",
@@ -2451,6 +2485,7 @@ async function handle(req: any): Promise<unknown> {
       // rebuild it from the now-current branch so the host can rehydrate.
       history.length = 0;
       historyBase = 0;
+      latestUpdate.clear();
       try {
         const entries = (sessionManager as any).getBranch?.() ?? [];
         for (const ev of replayEventsFromEntries(boot.sessionId, withTypedSkillPrompts(entries)))

@@ -1444,15 +1444,6 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
         summary: { ...v.summary, thinkingLevel: e.level, thinkingResolved: e.resolved },
       };
 
-    case "session.compacted":
-      return {
-        ...v,
-        transcript: [
-          ...t,
-          { kind: "system", id: nextId(), text: "Context compacted", tone: "info" },
-        ],
-      };
-
     case "session.persisted":
       return {
         ...v,

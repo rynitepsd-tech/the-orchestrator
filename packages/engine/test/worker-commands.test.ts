@@ -185,14 +185,17 @@ describe("running one", () => {
     await run(sessionId, script({ text: `Notes: ${"a long story. ".repeat(4_000)}` }, submit));
     await run(sessionId, script(submit));
     const from = eventsFor(sessionId).length;
-    // Sent together, so that the second and third arrive while the first runs.
+    // Sent together, so that the others arrive while the first runs.
     const first = prompt(sessionId, "/compact");
     const second = prompt(sessionId, "/compact");
     const third = prompt(sessionId, script({ text: "AFTER-COMPACT" }, submit));
+    // The third has not begun, so there is nothing to steer: this one comes next.
+    const fourth = prompt(sessionId, script({ text: "AND-THEN" }, submit));
     await expect(second).rejects.toThrow("Wait for the current work");
     expect(await first).toEqual({ accepted: true, mode: "started" });
-    await third;
-    expect(await waitFor(() => finishedFor(sessionId).length > 2, 60_000)).toBe(true);
+    expect(await third).toEqual({ accepted: true, mode: "started" });
+    expect(await fourth).toEqual({ accepted: true, mode: "queued" });
+    expect(await waitFor(() => finishedFor(sessionId).length > 3, 60_000)).toBe(true);
 
     const events = eventsFor(sessionId).slice(from);
     const at = (match: (e: ProductEvent) => boolean) => events.findIndex(match);
@@ -205,7 +208,9 @@ describe("running one", () => {
     });
     const after = at((e) => e.type === "assistant.text" && e.delta.includes("AFTER-COMPACT"));
     expect(after).toBeGreaterThan(said);
-    expect(finishedFor(sessionId)[2]?.runState).toBe("completed");
+    const last = at((e) => e.type === "assistant.text" && e.delta.includes("AND-THEN"));
+    expect(last).toBeGreaterThan(after);
+    expect(finishedFor(sessionId).every((e) => e.runState === "completed")).toBe(true);
 
     // Stop ends it like any other work, and the next request starts normally.
     // With nothing new to compact it would be over before Stop arrives.

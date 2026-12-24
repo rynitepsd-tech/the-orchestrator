@@ -402,12 +402,6 @@ export interface ThinkingLevelChanged extends EventBase {
   resolved?: string;
 }
 
-export interface SessionCompacted extends EventBase {
-  type: "session.compacted";
-  freedTokens?: number;
-  at: string;
-}
-
 export interface SessionFailed extends EventBase {
   type: "session.failed";
   error: EngineErrorPayload;
@@ -516,7 +510,6 @@ export type ProductEvent =
   | SlowModeChanged
   | ExtendedContextChanged
   | ThinkingLevelChanged
-  | SessionCompacted
   | SessionFailed
   | SessionFinished
   | SessionNotice

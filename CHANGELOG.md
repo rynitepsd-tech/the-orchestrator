@@ -47,6 +47,9 @@
 - **A provider error ends the turn as failed, with the reason.** It used to look finished.
 - **Your own `tools.approval` rules hold in every mode.** A tool you set to ask now asks under Full
   access too, and Auto edits asks before it deletes or renames a file.
+- **Compact no longer interrupts a running turn.** From the menu it used to stop the turn and the
+  command it was waiting for, even with nothing to compact.
+- **Stop stays available while a turn waits for a background command or a subagent.**
 - **Nothing you typed gets lost.** Text and attachments stay when a session fails to start or a
   message fails to send, and when you open Settings, switch pages or wake a sleeping session.
 - **Restarting the engine leaves finished sessions as they were.** They sleep until your next
@@ -67,6 +70,8 @@
   that used their models are marked, and will not start until you choose another. Google plans now
   sign in through Google AI Ultra; the Antigravity CLI provider is still there.
 - **`KIMI_API_KEY` now means Kimi Code only.** Moonshot's API needs `MOONSHOT_API_KEY`.
+- **Closing a session or quitting the app ends what the session left running**, dev servers
+  included. Stopping a turn leaves them alone.
 
 ## 0.9.1
 

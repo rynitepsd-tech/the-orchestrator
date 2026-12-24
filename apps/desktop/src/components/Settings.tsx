@@ -1155,22 +1155,6 @@ const MCP_STATUS: Record<McpServer["status"], { dot: string; label: string }> = 
   disconnected: { dot: "error", label: "Disconnected" },
 };
 
-/**
- * Which config a server came from. Typed as a string, but the worker passes on
- * OMP's whole source record, which used to print as "[object Object]".
- */
-function mcpSource(source: unknown): string | undefined {
-  if (typeof source === "string")
-    return source === "project" || source === "user" ? `${source} config` : source || undefined;
-  if (!source || typeof source !== "object") return undefined;
-  const { providerName: from, level } = source as { providerName?: string; level?: string };
-  return (
-    [from, (level === "project" || level === "user") && `${level} config`]
-      .filter(Boolean)
-      .join(", ") || undefined
-  );
-}
-
 function Mcp(): JSX.Element {
   const visibleId = useStore((s) => s.visibleSessionId);
   const sessions = useStore((s) => s.sessions);
@@ -1276,7 +1260,7 @@ function Mcp(): JSX.Element {
                           !tools && counted,
                           // "http" and "sse" are initials, "stdio" is a word.
                           srv.transport === "stdio" ? "stdio" : srv.transport?.toUpperCase(),
-                          mcpSource(srv.source),
+                          srv.source,
                         ]
                           .filter(Boolean)
                           .join(" · ")}
