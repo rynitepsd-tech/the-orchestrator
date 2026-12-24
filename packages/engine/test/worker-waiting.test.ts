@@ -94,4 +94,19 @@ describe("while a request waits", () => {
     expect(finishedFor(sessionId).map((e) => e.runState)).toEqual(["interrupted"]);
     expect(states(sessionId).at(-1)?.runState).toBe("interrupted");
   }, 90_000);
+
+  test("for a command that takes longer than the limit for lost work", async () => {
+    process.env.ORCHESTRATOR_SETTLE_LIMIT_MS = "3000";
+    try {
+      const build = bash({ command: "(sleep 7; echo built) &", timeout: 60 });
+      const sessionId = await start("long", "yolo", script(build, { text: "It runs." }, submit));
+      expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
+      expect(finishedFor(sessionId).map((e) => e.runState)).toEqual(["completed"]);
+      expect(eventsOfType(sessionId, "task.updated").at(-1)?.task.answer?.text).toBe(
+        "The final answer.",
+      );
+    } finally {
+      delete process.env.ORCHESTRATOR_SETTLE_LIMIT_MS;
+    }
+  }, 90_000);
 });

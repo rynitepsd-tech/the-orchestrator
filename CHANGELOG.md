@@ -49,7 +49,8 @@
   access too, and Auto edits asks before it deletes or renames a file.
 - **Compact no longer interrupts a running turn.** From the menu it used to stop the turn and the
   command it was waiting for, even with nothing to compact.
-- **Stop stays available while a turn waits for a background command or a subagent.**
+- **Waiting for background work has no time limit.** A build or subagent that ran for more than ten
+  minutes after the agent paused ended the task as blocked. Stop stays available while it waits.
 - **Nothing you typed gets lost.** Text and attachments stay when a session fails to start or a
   message fails to send, and when you open Settings, switch pages or wake a sleeping session.
 - **Restarting the engine leaves finished sessions as they were.** They sleep until your next

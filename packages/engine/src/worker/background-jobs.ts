@@ -4,8 +4,7 @@
  * Since OMP 19.4.10 a command left running with `&` is a background job like
  * any other, dev servers included. OMP marks the ones nobody waits for
  * (`holdsRun: false`), and its own wait skips them. Counting every running job
- * instead let one dev server refuse `submit_answer` and stall settling until
- * its ten minute limit.
+ * instead let one dev server refuse `submit_answer` and stall settling.
  *
  * With `waitShellJobs` set on the session, a job started with a finite
  * `timeout` does hold the run: that is work with an end.
@@ -27,13 +26,18 @@ export function runningJobs(session: JobOwner): AsyncJob[] {
   return session.asyncJobManager?.getRunningJobs({ ownerId: session.getAgentId() }) ?? [];
 }
 
+/** Whether a command or subagent this request waits for is running now. */
+export function requiredWorkRuns(session: JobOwner, earlier: ReadonlySet<string>): boolean {
+  return runningJobs(session).some((job) => holdsOwnerRun(job) && !earlier.has(job.id));
+}
+
 /**
  * Whether required background work is still running, or has finished and its
  * result has not reached the agent yet. Jobs in `earlier` belong to a previous
  * request and are not waited for.
  */
 export function hasPendingWork(session: JobOwner, earlier: ReadonlySet<string>): boolean {
-  if (runningJobs(session).some((job) => holdsOwnerRun(job) && !earlier.has(job.id))) return true;
+  if (requiredWorkRuns(session, earlier)) return true;
   const delivery = session.asyncJobManager?.getDeliveryState(
     { ownerId: session.getAgentId() },
     true,

@@ -65,6 +65,7 @@ import {
 import {
   cancelRequiredJobs,
   hasPendingWork,
+  requiredWorkRuns,
   runningJobs,
   stopBackgroundCommands,
 } from "./background-jobs";
@@ -581,10 +582,12 @@ finalizer = new TaskFinalizer({
     }
   },
   async settleWork() {
-    let deadline = Date.now() + ADVISOR_CATCHUP_MS;
+    let deadline = Date.now() + SETTLE_LIMIT_MS;
     while (!stopped && Date.now() < deadline) {
-      // The limit is for work that hangs, not for how long the user is away.
-      if (waitingForUser()) deadline = Date.now() + ADVISOR_CATCHUP_MS;
+      // The limit is for work that got lost on the way, not for a long build or
+      // for how long the user is away. Those can be stopped.
+      if (waitingForUser() || session.isStreaming || requiredWorkRuns(session, preexistingJobs))
+        deadline = Date.now() + SETTLE_LIMIT_MS;
       if (
         !hasPendingWork(session, preexistingJobs) &&
         pendingSubagents.size === 0 &&
@@ -1562,6 +1565,8 @@ const lastAdvisorState = new Map<string, string>();
 
 let advisorReviewInFlight = false;
 const ADVISOR_CATCHUP_MS = 10 * 60_000;
+/** How long a request waits for background work that no longer shows as running. */
+const SETTLE_LIMIT_MS = Number(process.env.ORCHESTRATOR_SETTLE_LIMIT_MS) || 10 * 60_000;
 
 /**
  * Open/close the review window, announcing every transition.
