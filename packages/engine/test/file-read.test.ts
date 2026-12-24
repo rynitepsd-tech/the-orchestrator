@@ -6,7 +6,14 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleRequest } from "../src/handlers";
@@ -143,4 +150,20 @@ describe("file.read containment", () => {
     const p = join(realpathSync(dir), "notes.md");
     expect((await read(p)).kind).toBe("text");
   });
+});
+
+test("attachments.store keeps files apart that are stored together and look alike", async () => {
+  // What is not a letter or digit in ASCII is replaced: these two end up alike.
+  const stored = await Promise.all(
+    ["前面.png", "後面.png"].map(async (name) => {
+      const { path } = (await handleRequest(server, {
+        id: "t",
+        type: "attachments.store",
+        payload: { name, base64: Buffer.from(name).toString("base64") },
+      } as never)) as { path: string };
+      return path;
+    }),
+  );
+  expect(stored.map((path) => readFileSync(path, "utf8"))).toEqual(["前面.png", "後面.png"]);
+  for (const path of stored) rmSync(path);
 });

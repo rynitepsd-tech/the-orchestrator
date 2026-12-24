@@ -34,7 +34,7 @@ import type {
   UsageBreakdown,
   UsageRecord,
 } from "@orchestrator/protocol";
-import { isActiveRunState } from "@orchestrator/protocol";
+import { isActiveRunState, redactText } from "@orchestrator/protocol";
 import { create } from "zustand";
 import { basename, loadPrefs, type Prefs, type SessionPreset, savePrefs } from "./lib/prefs";
 
@@ -277,7 +277,7 @@ interface AppState {
   lastProjectPath?: string;
   changes: Record<string, GitChanges>; // keyed by projectId
   /** The first message being written on the home screen, while another page is open. */
-  homeDraft?: ComposerDraft & { approvalMode: ApprovalMode };
+  homeDraft?: ComposerDraft & { approvalMode: ApprovalMode; projectPath?: string };
   /** The provider a sign-in is under way for. */
   signingIn?: string;
   /** Parked composer drafts, keyed by session id (see ComposerDraft). */
@@ -299,6 +299,8 @@ interface AppState {
 
   // ui
   mainView: MainView;
+  /** Counts the user's changes of page and session. */
+  moves: number;
   settingsSection: SettingsSection;
   inspectorTab: InspectorTab;
   inspectorOpen: boolean;
@@ -398,7 +400,7 @@ interface AppState {
   setDraft(sessionId: string, draft: ComposerDraft): void;
   clearDraft(sessionId: string): void;
   /** Put text back into a session's composer, before whatever was typed there since. */
-  giveBack(sessionId: string, draft: ComposerDraft): void;
+  giveBack(sessionId: string, draft: ComposerDraft, after?: ComposerDraft): void;
   /** Put a task that could not be started back on the home screen. */
   giveBackHome(draft: NonNullable<AppState["homeDraft"]>): void;
   /** The files of a message that was shown before all of them were stored. */
@@ -476,6 +478,7 @@ export const useStore = create<AppState>((set, get) => ({
   opening: [],
   prefs: loadPrefs(),
   mainView: "sessions",
+  moves: 0,
   settingsSection: "general",
   inspectorTab: "usage",
   // Closed by default — clicking a file link or the toggle opens it.
@@ -582,7 +585,10 @@ export const useStore = create<AppState>((set, get) => ({
       };
       return { sessions: { ...s.sessions, [id]: rebuild(woken, history) } };
     });
-    for (const e of takePending(summary.sessionId)) get().apply({ ...e, sessionId: id });
+    // Most of what it said while it started is in the history as well.
+    const told = new Set(history.map((e) => JSON.stringify(e)));
+    for (const e of takePending(summary.sessionId))
+      if (!told.has(JSON.stringify(e))) get().apply({ ...e, sessionId: id });
   },
 
   removeSession: (id) =>
@@ -622,12 +628,14 @@ export const useStore = create<AppState>((set, get) => ({
   select: (id) =>
     set((s) => {
       const v = s.sessions[id];
-      if (!v) return { visibleSessionId: id, mainView: "sessions" };
+      const moves = s.moves + 1;
+      if (!v) return { visibleSessionId: id, mainView: "sessions", moves };
       // Selecting a session clears its unread flag. It does NOT touch the
       // engine — background runs continue untouched.
       return {
         visibleSessionId: id,
         mainView: "sessions",
+        moves,
         sessions: { ...s.sessions, [id]: { ...v, summary: { ...v.summary, unread: false } } },
       };
     }),
@@ -642,7 +650,7 @@ export const useStore = create<AppState>((set, get) => ({
     }),
 
   setMainView: (mainView) => {
-    set({ mainView });
+    set((s) => ({ mainView, moves: s.moves + 1 }));
     // Back on the session's page, what finished behind another one is seen.
     const { visibleSessionId } = get();
     if (mainView === "sessions" && visibleSessionId) get().markRead(visibleSessionId);
@@ -650,6 +658,7 @@ export const useStore = create<AppState>((set, get) => ({
   openSettings: (section) =>
     set((s) => ({
       mainView: "settings",
+      moves: s.moves + 1,
       settingsSection: section ?? s.settingsSection,
       // The sheet can link here, and would otherwise cover the page.
       newSessionOpen: false,
@@ -678,10 +687,17 @@ export const useStore = create<AppState>((set, get) => ({
       return {
         visibleSessionId: undefined,
         mainView: "sessions",
-        lastProjectPath: active?.summary.projectPath || s.lastProjectPath,
+        moves: s.moves + 1,
+        // A task that waits there was written for a folder of its own.
+        lastProjectPath:
+          s.homeDraft?.projectPath || active?.summary.projectPath || s.lastProjectPath,
       };
     }),
-  setLastProjectPath: (lastProjectPath) => set({ lastProjectPath }),
+  setLastProjectPath: (projectPath) =>
+    set((s) => ({
+      lastProjectPath: projectPath,
+      homeDraft: s.homeDraft && { ...s.homeDraft, projectPath },
+    })),
   setHomeDraft: (homeDraft) => set({ homeDraft }),
   setSigningIn: (signingIn) => set({ signingIn }),
 
@@ -820,17 +836,22 @@ export const useStore = create<AppState>((set, get) => ({
       return { drafts };
     }),
 
-  giveBack: (sessionId, draft) => {
+  giveBack: (sessionId, draft, after) => {
     window.dispatchEvent(new CustomEvent("orchestrator:park-draft"));
     set((s) => {
       if (!s.sessions[sessionId]) return {};
       const typed = s.drafts[sessionId];
+      const before = after?.text && typed?.text.startsWith(after.text) ? after.text : "";
+      const files = typed?.attachments ?? [];
+      const at = after?.attachments.length ?? 0;
       return {
         drafts: {
           ...s.drafts,
           [sessionId]: {
-            text: [draft.text, typed?.text].filter((t) => t?.trim()).join("\n\n"),
-            attachments: [...draft.attachments, ...(typed?.attachments ?? [])],
+            text: [before, draft.text, typed?.text.slice(before.length).trimStart()]
+              .filter((t) => t?.trim())
+              .join("\n\n"),
+            attachments: [...files.slice(0, at), ...draft.attachments, ...files.slice(at)],
           },
         },
         draftRev: s.draftRev + 1,
@@ -846,6 +867,7 @@ export const useStore = create<AppState>((set, get) => ({
           text: [draft.text, typed?.text].filter((t) => t?.trim()).join("\n\n"),
           attachments: [...draft.attachments, ...(typed?.attachments ?? [])],
           approvalMode: typed?.approvalMode ?? draft.approvalMode,
+          projectPath: typed?.projectPath ?? draft.projectPath,
         },
         homeRev: s.homeRev + 1,
       };
@@ -1026,8 +1048,12 @@ export function lastIndex(t: TranscriptItem[], pred: (i: TranscriptItem) => bool
 type UserItem = Extract<TranscriptItem, { kind: "user" }>;
 /** A message the UI showed as it was sent, and the worker has not echoed yet. */
 const unechoed = (i: TranscriptItem): i is UserItem => i.kind === "user" && /^u\d+$/.test(i.id);
-/** What tells two messages apart across the engine's account of them and the UI's. */
-export const typedText = (i: { text: string }): string => splitAttachments(i.text).typed.trim();
+/**
+ * What tells two messages apart across the engine's account of them and the
+ * UI's. The engine hides what looks like a credential.
+ */
+export const typedText = (i: { text: string }): string =>
+  redactText(splitAttachments(i.text).typed).trim();
 
 /** Rebuild a conversation from scratch by replaying the worker's authoritative history. */
 function rebuild(view: SessionView, events: ProductEvent[]): SessionView {
@@ -1040,15 +1066,24 @@ function rebuild(view: SessionView, events: ProductEvent[]): SessionView {
     pendingInteractions: 0,
   };
   for (const e of events) next = reduce(next, e, true);
+  // The engine knows the files of a message at best by kind.
+  const files = new Map(
+    view.transcript.flatMap((i) => (i.kind === "user" && i.attachments ? [[i.id, i]] : [])),
+  );
+  next.transcript = next.transcript.map((i) =>
+    i.kind === "user" && files.has(i.id) ? { ...i, attachments: files.get(i.id)?.attachments } : i,
+  );
   // A message still on its way is not in there yet, and the view has the only
-  // copy. One that has arrived by now shows as one more of the same text.
+  // copy. One that has arrived by now is there under the id it was sent with
+  // or, once read back from the file, shows as one more of the same text.
+  const taken = new Set(events.flatMap((e) => (e.type === "user.message" ? e.sentId : [])));
   const arrived = new Map<string, number>();
   const count = (i: UserItem, by: number) =>
     arrived.set(typedText(i), (arrived.get(typedText(i)) ?? 0) + by);
   for (const i of next.transcript) if (i.kind === "user") count(i, 1);
   for (const i of view.transcript) if (i.kind === "user" && !unechoed(i)) count(i, -1);
   const waiting = view.transcript.filter(unechoed).filter((i) => {
-    if ((arrived.get(typedText(i)) ?? 0) <= 0) return true;
+    if (!taken.has(i.id) && (arrived.get(typedText(i)) ?? 0) <= 0) return true;
     count(i, -1);
     return false;
   });
@@ -1241,13 +1276,16 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       // applied twice (rebuild included it, then the in-flight copy lands).
       // Events carry ids; applying one twice must be a no-op.
       if (t.some((x) => x.id === e.messageId)) return v;
-      const { typed, text, attachments: listed } = splitAttachments(e.text);
+      const { text, attachments: listed } = splitAttachments(e.text);
       // The UI adds an optimistic bubble at send time (id `u<timestamp>`), and
       // the worker echoes the same message when OMP picks it up
       // (id `<session>:u<seq>`). Reconcile the echo into the optimistic bubble
-      // instead of rendering the message twice. Replay ids (`:ru<seq>`) never
-      // match the optimistic pattern, so history is unaffected.
-      const echoOf = lastIndex(t, (x) => unechoed(x) && x.text === typed);
+      // instead of rendering the message twice.
+      const echoOf = /^u\d+$/.test(e.messageId)
+        ? -1
+        : t.findIndex(
+            (x) => unechoed(x) && (e.sentId ? x.id === e.sentId : typedText(x) === typedText(e)),
+          );
       if (echoOf >= 0) {
         const copy = [...t];
         const cur = copy[echoOf] as Extract<TranscriptItem, { kind: "user" }>;
@@ -1579,17 +1617,21 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
           model: e.model,
           thinkingLevel: e.thinkingLevel ?? v.summary.thinkingLevel,
         },
-        transcript: [
-          ...t,
-          {
-            kind: "system",
-            id: nextId(),
-            text: e.automatic
-              ? `Model changed to ${e.model}${e.reason ? `: ${e.reason}` : ""}`
-              : `Model changed to ${e.model}`,
-            tone: e.automatic ? "warn" : "info",
-          },
-        ],
+        // What a session starts with is no change.
+        transcript:
+          e.reason === "boot"
+            ? t
+            : [
+                ...t,
+                {
+                  kind: "system",
+                  id: nextId(),
+                  text: e.automatic
+                    ? `Model changed to ${e.model}${e.reason ? `: ${e.reason}` : ""}`
+                    : `Model changed to ${e.model}`,
+                  tone: e.automatic ? "warn" : "info",
+                },
+              ],
       };
 
     case "session.fastMode":

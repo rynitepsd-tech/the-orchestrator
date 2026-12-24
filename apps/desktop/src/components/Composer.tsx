@@ -35,6 +35,9 @@ import { Gauge, OrbitMark, ProviderIcon } from "./ui/marks";
 
 type SlashCommand = ResponsePayloads["slash.list"]["commands"][number];
 
+/** What each session last had to offer: asleep, it cannot say. */
+const lastCommands = new Map<string, SlashCommand[]>();
+
 const SLASH_GROUPS: Array<{ id: SlashCommand["group"]; label: string }> = [
   { id: "command", label: "Commands" },
   { id: "skill", label: "Skills" },
@@ -73,9 +76,9 @@ export function Composer({
   const { attachments, setAttachments } = files;
   const [slash, setSlash] = useState<SlashCommand[] | null>(null);
   const [slashSel, setSlashSel] = useState(0);
+  const commandsCache = useRef<SlashCommand[] | null>(null);
   const sentAt = useRef(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  const commandsCache = useRef<SlashCommand[] | null>(null);
   /** ↑-history recall state; null while typing normally. */
   const historyRef = useRef<{ items: string[]; idx: number } | null>(null);
 
@@ -177,8 +180,11 @@ export function Composer({
       // An empty or failed answer is not remembered: extensions and MCP servers
       // may still be loading, and the next keystroke should ask again.
       const res = await engine.request("slash.list", { sessionId }).catch(() => undefined);
-      commands = res?.commands ?? [];
-      if (commands.length) commandsCache.current = commands;
+      commands = res?.commands ?? lastCommands.get(sessionId) ?? [];
+      if (res?.commands.length) {
+        commandsCache.current = res.commands;
+        lastCommands.set(sessionId, res.commands);
+      }
     }
     // The answer can arrive after the "/" was deleted or sent.
     if (!textRef.current.startsWith("/")) return;

@@ -109,11 +109,13 @@ const ULTRA = "google-ai-ultra";
 /** The scope OMP's `required-scope` rule names for Google AI Ultra. */
 const ULTRA_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota";
 
+// OMP keeps the old one of two logins that end in the same millisecond.
+let expires = Date.now() + 3_600_000;
 const oauthCredential = (over: Partial<OAuthCredential> = {}): OAuthCredential => ({
   type: "oauth",
   access: "test-access",
   refresh: "test-refresh",
-  expires: Date.now() + 3_600_000,
+  expires: ++expires,
   email: "someone@example.com",
   ...over,
 });

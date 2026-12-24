@@ -435,6 +435,14 @@ describe("questions from the agent", () => {
     expect(await waitFor(() => finishedFor(sessionId).length > 0, 30_000)).toBe(true);
     const end = eventsFor(sessionId).find((e) => e.type === "tool.end");
     expect(end?.type === "tool.end" && end.output).toContain("postgres");
+    // It is answered for whoever reads the history again, too.
+    const { events } = await h.manager.route<ResponsePayloads["session.transcript"]>(
+      sessionId,
+      "session.transcript",
+      { sessionId },
+    );
+    const settled = events.flatMap((e) => (e.type === "approval.resolved" ? [e.approvalId] : []));
+    expect(settled).toEqual([request.requestId]);
   }, 90_000);
 
   test("a question the user set a time limit for closes and takes the recommendation", async () => {

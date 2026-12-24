@@ -16,6 +16,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { engine } from "../engine-client";
 import { composing } from "../lib/keys";
 import { basename } from "../lib/prefs";
+import { rewindPoint } from "../lib/rewind";
 import { onLive } from "../lib/sessions";
 import type { TranscriptItem } from "../store";
 import {
@@ -24,6 +25,7 @@ import {
   fmtTokens,
   splitAttachments,
   taskPhaseLabel,
+  typedText,
   useStore,
 } from "../store";
 import { AttachmentChips } from "./AttachmentChips";
@@ -63,10 +65,7 @@ import { RelativeTime } from "./ui/RelativeTime";
 
 /**
  * Rewind the conversation to before a user message (OMP tree navigation).
- * The transcript's user bubbles and OMP's branchable user entries are the
- * same list in the same order; the text check catches any drift and refuses
- * rather than rewinding to the wrong place. Conversation-only — files on
- * disk stay as the agent left them.
+ * Conversation-only — files on disk stay as the agent left them.
  */
 async function rewindTo(
   sessionId: string,
@@ -80,15 +79,7 @@ async function rewindTo(
   if (!yes) return;
   await onLive(sessionId, async () => {
     const { points } = await engine.request("session.rewindPoints", { sessionId });
-    const userItems = items.filter((i) => i.kind === "user");
-    const idx = userItems.findIndex((i) => i.id === item.id);
-    // The files attached to a message are lines of its text over there.
-    const norm = (t: string) => splitAttachments(t).typed.trim().slice(0, 120);
-    let point = idx >= 0 && idx < points.length ? points[idx] : undefined;
-    if (!point || norm(point.text) !== norm(item.text)) {
-      const matches = points.filter((p) => norm(p.text) === norm(item.text));
-      point = matches.length === 1 ? matches[0] : undefined;
-    }
+    const point = rewindPoint(points, items, item);
     if (!point) {
       throw new Error(
         "This message could not be matched to a rewind point. Try the one before or after it.",
@@ -101,7 +92,8 @@ async function rewindTo(
     st.hydrateTranscript(sessionId, events);
     const back = splitAttachments(res.editorText ?? item.text);
     st.giveBack(sessionId, {
-      text: back.typed,
+      // The engine's copy has what looks like a credential cut out.
+      text: typedText({ text: back.typed }) === typedText(item) ? item.text : back.typed,
       attachments: [...back.attachments, ...(res.attachments ?? [])],
     });
   });

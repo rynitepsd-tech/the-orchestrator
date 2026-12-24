@@ -1,8 +1,9 @@
 /** Waking, sending and taking back, against an engine that only records what it is asked. */
 
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import type { ProductEvent, RunState } from "@orchestrator/protocol";
+import { ASLEEP, type ProductEvent, type RunState } from "@orchestrator/protocol";
 import type * as ClientModule from "../src/engine-client";
+import type * as RewindModule from "../src/lib/rewind";
 import type * as OptionsModule from "../src/lib/run-options";
 import type * as SessionsModule from "../src/lib/sessions";
 import type * as StoreModule from "../src/store";
@@ -18,6 +19,7 @@ define("document", { hasFocus: () => true, addEventListener: () => {} });
 let store: typeof StoreModule;
 let sessions: typeof SessionsModule;
 let options: typeof OptionsModule;
+let rewind: typeof RewindModule;
 let engine: ClientModule.EngineClient;
 
 /** Requests in order, and what to answer them with. A function may throw or wait. */
@@ -32,6 +34,7 @@ beforeAll(async () => {
   store = await import("../src/store");
   sessions = await import("../src/lib/sessions");
   options = await import("../src/lib/run-options");
+  rewind = await import("../src/lib/rewind");
   engine = (await import("../src/engine-client")).engine;
   engine.adopt = (id, engineId) => {
     adopted.push([id, engineId]);
@@ -197,6 +200,22 @@ describe("a sleeping session", () => {
     await sessions.wake("a");
     expect(state().sessions.a!.summary.title).toBe("Early");
     expect(Object.keys(state().sessions).sort()).toEqual(["a", "b"]);
+  });
+
+  test("one that goes to sleep just as something is asked of it wakes for it", async () => {
+    let refused = false;
+    answers["session.prompt"] = () => {
+      if (refused) return { accepted: true, mode: "started" };
+      refused = true;
+      sleep("a");
+      throw { kind: "engine", message: ASLEEP };
+    };
+    await sessions.sendPrompt("a", "still there?", "steer");
+    expect(requests("sessions.create")).toHaveLength(1);
+    expect(requests("session.prompt")).toHaveLength(2);
+    expect(texts("a")).toEqual(["Before", "still there?"]);
+    expect(state().drafts.a).toBeUndefined();
+    expect(state().engineError).toBeUndefined();
   });
 
   test("nothing is sent to one the user has closed", async () => {
@@ -451,6 +470,158 @@ describe("a preset", () => {
     await next;
     expect(state().sessions.a!.presetName).toBe("Quick");
     expect(requests("session.setFastMode")).toHaveLength(1);
-    expect(requests("session.advisors.set")).toHaveLength(1);
   });
+
+  const careful = { ...deep, name: "Careful", advisors: [{ id: "r", name: "Reviewer" }] } as never;
+
+  test("changes nothing when its reviewers are refused, as they are during a run", async () => {
+    answers["session.advisors.set"] = () => {
+      throw { kind: "engine", message: "Wait for the task to settle" };
+    };
+    await options.applyPreset("a", careful);
+    expect(requests("session.setModel")).toEqual([]);
+    expect(state().sessions.a!.presetName).not.toBe("Careful");
+    expect(state().engineError?.message).toContain("Wait for the task");
+  });
+
+  test("puts the reviewers back when its model is refused", async () => {
+    answers["session.setModel"] = () => ({ ok: false });
+    await options.applyPreset("a", careful);
+    expect(requests("session.advisors.set").map((p) => p.advisors.length)).toEqual([1, 0]);
+    expect(state().sessions.a!.advisors).toEqual([]);
+  });
+});
+
+describe("messages of the same text", () => {
+  const work = () =>
+    state().apply({ type: "session.state", sessionId: "a", runState: "streaming" });
+  const picture = (name: string) => ({ kind: "image" as const, name, path: `/t/${name}` });
+  const bubbles = () =>
+    state()
+      .sessions.a!.transcript.filter((i) => i.kind === "user")
+      .slice(1)
+      .map((i) => [i.text, i.pickup, i.attachments?.map((a) => a.name)]);
+  const idOf = (at: number) => requests("session.prompt")[at].messageId as string;
+  const report = (seq: number, sentId?: string, text = "") =>
+    state().apply({ type: "user.message", sessionId: "a", messageId: `a:u${seq}`, text, sentId });
+
+  test("are each on screen, and each comes back on Stop", async () => {
+    work();
+    await sessions.sendPrompt("a", "", "steer", [picture("red.png")]);
+    await sessions.sendPrompt("a", "", "steer", [picture("blue.png")]);
+    expect(bubbles()).toEqual([
+      ["", "unread", ["red.png"]],
+      ["", "unread", ["blue.png"]],
+    ]);
+    report(1, idOf(0));
+    expect(bubbles().map(([, pickup]) => pickup)).toEqual(["read", "unread"]);
+    sessions.takeBackUnseen("a");
+    expect(bubbles()).toEqual([["", "read", ["red.png"]]]);
+    expect(state().drafts.a!.attachments.map((f) => f.name)).toEqual(["blue.png"]);
+  });
+
+  test("a reported message keeps its files when the history is read again", async () => {
+    await sessions.sendPrompt("a", "", "steer", [picture("red.png")]);
+    const told = {
+      type: "user.message" as const,
+      sessionId: "a",
+      messageId: "a:u1",
+      text: "",
+      sentId: idOf(0),
+      attachments: [{ kind: "image" as const, name: "Image" }],
+    };
+    state().apply(told);
+    state().hydrateTranscript("a", [...history("a"), told]);
+    expect(bubbles()).toEqual([["", undefined, ["red.png"]]]);
+  });
+
+  test("what looks like a credential is hidden by the engine, and is still the same message", async () => {
+    const text = "Add a field password: string to the User type";
+    const hidden = "Add a field password: [redacted] to the User type";
+    await sessions.sendPrompt("a", text, "steer");
+    report(1, idOf(0), hidden);
+    expect(texts("a")).toEqual(["Before", text]);
+    // Read back from the file, there is only the text to go by.
+    await sessions.sendPrompt("a", text, "steer");
+    state().hydrateTranscript("a", [
+      ...history("a"),
+      { type: "user.message", sessionId: "a", messageId: "e1", text: hidden },
+      { type: "user.message", sessionId: "a", messageId: "e2", text: hidden },
+    ]);
+    expect(texts("a")).toEqual(["Before", hidden, hidden]);
+  });
+
+  test("two that cannot be sent come back in the order they were written", async () => {
+    sleep("a");
+    answers["sessions.create"] = () => {
+      throw { kind: "engine", message: "no such folder" };
+    };
+    await Promise.all([
+      sessions.sendPrompt("a", "one", "steer", [picture("1.png")]),
+      sessions.sendPrompt("a", "two", "steer", [picture("2.png")]),
+    ]);
+    expect(state().drafts.a).toEqual({
+      text: "one\n\ntwo",
+      attachments: [picture("1.png"), picture("2.png")],
+    });
+  });
+
+  test("the rewind goes to the right one, or nowhere", () => {
+    const user = (id: string, text: string) => ({ kind: "user" as const, id, text });
+    const items = [
+      user("a:u1", "hello"),
+      user("a:typed1", "/context"),
+      user("a:u2", "continue"),
+      user("e4", "continue"),
+    ];
+    const points = [
+      { entryId: "e1", text: "hello" },
+      { entryId: "e2", text: "continue" },
+      { entryId: "e4", text: "continue" },
+    ];
+    const to = (at: number, offered = points) =>
+      rewind.rewindPoint(offered, items, items[at]!)?.entryId;
+    expect([to(0), to(1), to(2), to(3)]).toEqual(["e1", undefined, "e2", "e4"]);
+    expect(to(2, points.slice(0, 2))).toBeUndefined();
+  });
+});
+
+describe("going elsewhere and back", () => {
+  test("a task that is up by then does not take over the page", async () => {
+    state().goHome();
+    const create = answers["sessions.create"]!;
+    answers["sessions.create"] = (p) => {
+      state().select("b");
+      state().goHome();
+      return create(p);
+    };
+    const id = await sessions.startSession({ projectPath: "/tmp/p" } as never);
+    expect(state().sessions[id]).toBeDefined();
+    expect(state().visibleSessionId).toBeUndefined();
+  });
+
+  test("a task written for one folder is still for that folder", () => {
+    state().setHomeDraft({
+      text: "Drop the schema",
+      attachments: [],
+      approvalMode: "yolo",
+      projectPath: "/code/atlas",
+    });
+    state().select("a");
+    state().goHome();
+    expect(state().homeDraft?.projectPath).toBe("/code/atlas");
+    expect(state().lastProjectPath).toBe("/code/atlas");
+    // "New session in …" says otherwise.
+    state().setLastProjectPath("/code/other");
+    expect(state().homeDraft?.projectPath).toBe("/code/other");
+    state().setHomeDraft(undefined);
+  });
+});
+
+test("a closed session is asked for again, and one without a file yet stays remembered", async () => {
+  state().updatePrefs({ openSessionPaths: ["/s/a.jsonl", "/s/b.jsonl", "/s/gone.jsonl"] });
+  await sessions.closeSession("a", true);
+  expect(asked.map(([type]) => type)).toEqual(["sessions.close", "sessions.discover"]);
+  expect(state().prefs.archivedSessions).toContain("/s/a.jsonl");
+  expect(state().prefs.openSessionPaths).toEqual(["/s/b.jsonl"]);
 });

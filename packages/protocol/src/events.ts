@@ -86,6 +86,8 @@ export interface UserMessageAdded extends EventBase {
   messageId: string;
   text: string;
   attachments?: Array<{ kind: "image" | "file"; name: string; path?: string }>;
+  /** The `messageId` of the `session.prompt` it came with. */
+  sentId?: string;
 }
 
 // --- todo list -------------------------------------------------------------

@@ -6,6 +6,8 @@
  * message when it turns up and notes in the session what it came from.
  */
 import type { AgentSession, SessionEntry } from "@oh-my-pi/pi-coding-agent";
+import { expandPromptTemplate } from "@oh-my-pi/pi-coding-agent/config/prompt-templates";
+import { expandSlashCommand } from "@oh-my-pi/pi-coding-agent/extensibility/slash-commands";
 
 export const TYPED_ENTRY_TYPE = "orchestrator.typed";
 
@@ -24,23 +26,49 @@ export function isExtensionCommand(
   return Boolean(session.extensionRunner?.getCommand(text.slice(1).split(" ", 1)[0]!));
 }
 
+/** What OMP makes of a command that is a text file. Undefined when `text` names none. */
+export function expandedCommand(
+  session: Pick<AgentSession, "slashCommands" | "promptTemplates">,
+  text: string,
+): string | undefined {
+  if (!text.startsWith("/")) return undefined;
+  const command = expandSlashCommand(text, session.slashCommands);
+  const expanded = expandPromptTemplate(command, [...session.promptTemplates]);
+  return expanded === text ? undefined : expanded;
+}
+
+interface SentText {
+  text: string;
+  /** How it will be reported, where that is known. */
+  expanded?: string;
+  /** What the app calls the message. */
+  id?: string;
+}
+
 /** The messages OMP was given and has not reported yet, in the order it got them. */
 export class SentTexts {
-  #sent: string[] = [];
+  #sent: SentText[] = [];
 
-  add(text: string): void {
-    this.#sent.push(text);
+  add(sent: SentText): SentText {
+    this.#sent.push(sent);
+    return sent;
   }
 
-  /** The command that `reported` was made from. Undefined when it is what the user typed. */
-  take(reported: string): string | undefined {
-    const same = this.#sent.indexOf(reported);
-    if (same >= 0) {
-      this.#sent.splice(same, 1);
-      return undefined;
-    }
-    const command = this.#sent.findIndex((text) => text.startsWith("/"));
-    return command < 0 ? undefined : this.#sent.splice(command, 1)[0];
+  /** It will not be reported. False when it has been. */
+  drop(sent: SentText): boolean {
+    const at = this.#sent.indexOf(sent);
+    if (at >= 0) this.#sent.splice(at, 1);
+    return at >= 0;
+  }
+
+  /** The message that `reported` was made from. */
+  take(reported: string): SentText | undefined {
+    const sent =
+      this.#sent.find((s) => (s.expanded ?? s.text).trim() === reported.trim()) ??
+      // A command that is code: only OMP knows what it says.
+      this.#sent.find((s) => s.text.startsWith("/") && s.expanded === undefined);
+    if (sent) this.drop(sent);
+    return sent;
   }
 
   clear(): void {

@@ -5,8 +5,15 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { type Attachment, pickFileAttachments, storeBlob, type Upload } from "./attachments";
 
-/** `onLate` gets what is ready only after its composer has left the screen. */
-export function useAttachments(initial: Attachment[], onLate: (late: Attachment[]) => void) {
+/**
+ * `onLate` gets what is ready only after its composer has left the screen.
+ * `closed` is a composer whose message is leaving: a file would miss it.
+ */
+export function useAttachments(
+  initial: Attachment[],
+  onLate: (late: Attachment[]) => void,
+  closed = false,
+) {
   const [attachments, setAttachments] = useState(initial);
   const [dragOver, setDragOver] = useState(false);
   /** Files still being stored. One that a message has taken along is no longer in here. */
@@ -49,7 +56,7 @@ export function useAttachments(initial: Attachment[], onLate: (late: Attachment[
     const files = Array.from(list ?? []).filter((f) => f.size > 0);
     if (!files.length) return;
     e.preventDefault();
-    for (const f of files) upload(f);
+    if (!closed) for (const f of files) upload(f);
   };
 
   return {

@@ -7,7 +7,7 @@ import {
   type InternalAvailableSlashCommand,
 } from "@oh-my-pi/pi-coding-agent/slash-commands/available-commands";
 import type { ResponsePayloads } from "@orchestrator/protocol";
-import { builtinDescription, offersBuiltin } from "./builtin-commands";
+import { BUNDLED, builtinDescription, offersBuiltin } from "./builtin-commands";
 
 type SlashCommand = ResponsePayloads["slash.list"]["commands"][number];
 
@@ -31,12 +31,19 @@ export async function listSlashCommands(
   session: AvailableCommandsSession,
 ): Promise<SlashCommand[]> {
   let files: Awaited<ReturnType<typeof loadSlashCommands>> = [];
-  const listed = (
+  const available = (
     await buildAvailableSlashCommands(session, HOST_FEATURES, async (cwd) => {
       files = await loadSlashCommands({ cwd, extensionRoots: session.effectiveExtensionRoots });
       return files;
     })
   ).filter((command) => command.source !== "builtin" || offersBuiltin(command.name));
+
+  // The user's own command of a built-in's name is the one that runs.
+  const own = new Set([
+    ...session.customCommands.map(({ command }) => command.name),
+    ...files.filter((file) => file.source !== BUNDLED).map((file) => file.name),
+  ]);
+  const listed = available.filter((c) => c.source !== "builtin" || !own.has(c.name));
 
   // OMP keeps the names of its built-ins to itself, also of those not offered
   // here. A project's own command of such a name does run, so it is listed.
@@ -59,13 +66,13 @@ export async function listSlashCommands(
   }
 
   return listed.map((command) => {
-    const own = command.source === "builtin" ? builtinDescription(command.name) : undefined;
+    const ours = command.source === "builtin" ? builtinDescription(command.name) : undefined;
     return {
       name: command.name,
-      description: own?.description ?? (command.description || undefined),
+      description: ours?.description ?? (command.description || undefined),
       source: command.source,
       group: GROUPS[command.source] ?? "command",
-      hint: own?.hint ?? (command.input?.hint || undefined),
+      hint: ours?.hint ?? (command.input?.hint || undefined),
     };
   });
 }

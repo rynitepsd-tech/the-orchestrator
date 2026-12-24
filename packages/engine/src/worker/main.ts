@@ -46,6 +46,7 @@ import {
 import {
   type AdvisorConfig,
   type ApprovalMode,
+  ASLEEP,
   CALLED_OFF,
   encodeFrame,
   FrameDecoder,
@@ -74,6 +75,7 @@ import {
   type BuiltinCommand,
   type CommandHost,
   type CommandResult,
+  callsOwnCommand,
   parseBuiltinCommand,
   runBuiltinCommand,
 } from "./builtin-commands";
@@ -94,6 +96,7 @@ import { listSlashCommands } from "./slash-commands";
 import type { TestProvider } from "./supervisor";
 import { ToolRows } from "./tool-rows";
 import {
+  expandedCommand,
   isExtensionCommand,
   SentTexts,
   TYPED_ENTRY_TYPE,
@@ -214,12 +217,30 @@ function runEnded(): void {
   ownedRun = false;
   for (const go of onRunEnd.splice(0)) go();
 }
+/**
+ * From the moment OMP gets a request until it has made a turn of it. A message
+ * sent into that gap would overtake the request, or be dropped.
+ */
+let handover: Promise<void> | undefined;
+let endHandover = (): void => {};
+function beginHandover(): void {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  handover = promise;
+  endHandover = () => {
+    handover = undefined;
+    resolve();
+  };
+}
+/** How long a message waits for either. The host gives up on it after two minutes. */
+const PATIENCE_MS = 60_000;
 let stopped = false;
 let cancelReview: (() => void) | undefined;
 const promptQueue: Array<{
   requestId: string;
   text: string;
   images: Array<{ type: "image"; data: string; mimeType: string }>;
+  /** What the app calls the message. */
+  id?: string;
 }> = [];
 const preexistingJobs = new Set<string>();
 /** Agent runs started so far; unchanged after a prompt that no model saw. */
@@ -1346,12 +1367,13 @@ const mapper = new EventMapper({
 
 /** Messages the user sent that OMP does not report as one: skills, own commands. */
 let typedMessages = 0;
-function emitTyped(text: string): void {
+function emitTyped(text: string, sentId?: string): void {
   emit({
     type: "user.message",
     sessionId: boot.sessionId,
     messageId: `${boot.sessionId}:typed${++typedMessages}`,
     text,
+    sentId,
   });
 }
 
@@ -1360,16 +1382,31 @@ const sentTexts = new SentTexts();
  * Give OMP a message. Of a skill or an own command it reports something other
  * than what the user typed, or nothing.
  */
-function sendToAgent(
-  text: string,
-  images: (typeof promptQueue)[number]["images"],
+async function sendToAgent(
+  { text, images, id }: Omit<(typeof promptQueue)[number], "requestId">,
   options?: Parameters<typeof session.prompt>[1],
 ): Promise<boolean> {
   const asSkill = promptSkill(session, text, images);
-  if (asSkill) return asSkill;
-  if (isExtensionCommand(session, text)) emitTyped(text);
-  else sentTexts.add(text);
-  return session.prompt(text, { ...options, images: images.length ? images : undefined });
+  if (asSkill) {
+    sentTexts.add({ text, expanded: text, id });
+    return asSkill;
+  }
+  const own = isExtensionCommand(session, text);
+  if (own) {
+    emitTyped(text, id);
+    // It may take its time, or ask something. Nothing said meanwhile depends on it.
+    endHandover();
+  }
+  const sent = own
+    ? undefined
+    : sentTexts.add({ text, expanded: expandedCommand(session, text), id });
+  const forwarded = await session.prompt(text, {
+    ...options,
+    images: images.length ? images : undefined,
+  });
+  // A command that had nothing to say to the agent.
+  if (!forwarded && sent && sentTexts.drop(sent)) emitTyped(text, id);
+  return forwarded;
 }
 
 /** Commands on screen whose message OMP has yet to store, by that message. */
@@ -1780,6 +1817,7 @@ function scanForPreviewUrl(text: string | undefined): void {
 
 session.subscribe((ev: any) => {
   if (ev?.type === "agent_start") {
+    endHandover();
     agentRuns += 1;
     session.prepareForHeadlessAdvisorDrain();
     if (stopped || finalizer?.current?.answer) {
@@ -1806,7 +1844,7 @@ session.subscribe((ev: any) => {
     const typed = typedSkillPrompt(ev.message);
     if (typed !== undefined) {
       flush();
-      emitTyped(typed);
+      emitTyped(typed, sentTexts.take(typed)?.id);
       return;
     }
   }
@@ -1815,10 +1853,11 @@ session.subscribe((ev: any) => {
     if (o.type === "session.model") continue; // announceModel reads the live session
     if (o.type === "session.state" && waitingForUser()) continue; // reportActivity keeps it
     if (o.type === "user.message") {
-      const typed = sentTexts.take(o.text);
-      if (typed !== undefined) {
-        o.text = typed;
-        unnoted.set((ev as { message: unknown }).message, typed);
+      const sent = sentTexts.take(o.text);
+      o.sentId = sent?.id;
+      if (sent && sent.text.trim() !== o.text.trim()) {
+        o.text = sent.text;
+        unnoted.set((ev as { message: unknown }).message, sent.text);
       }
     }
     toolRows.observe(o);
@@ -2281,7 +2320,7 @@ async function runCommand(command: BuiltinCommand): Promise<{ ok: boolean }> {
   emitSlowMode();
   emitContext();
   checkPersisted();
-  if (result.prompt) startRequest(result.prompt, []);
+  if (result.prompt) startRequest({ text: result.prompt, images: [] });
   return { ok: !result.failed && !abort.signal.aborted };
 }
 
@@ -2319,10 +2358,10 @@ async function saveSession(): Promise<void> {
 }
 
 /** Queue a user request and start on it unless one is running. */
-function startRequest(text: string, images: (typeof promptQueue)[number]["images"]): boolean {
+function startRequest(message: Omit<(typeof promptQueue)[number], "requestId">): boolean {
   const busy = ownedRun || session.isStreaming;
-  const requestId = finalizer!.create(text);
-  promptQueue.push({ requestId, text, images });
+  const requestId = finalizer!.create(message.text);
+  promptQueue.push({ requestId, ...message });
   if (!busy) stopped = false;
   void runQueuedPrompts().catch((error) => settleCrash("request queue", error));
   return !busy;
@@ -2342,11 +2381,10 @@ async function runQueuedPrompts(): Promise<void> {
       beginTurn();
       setRunState("queued");
       const startedAt = Date.now();
+      beginHandover();
       let outcome: Extract<RunState, "completed" | "interrupted" | "error"> = "completed";
       try {
         startReviewRound(prompt.requestId, 0);
-        await saveSession();
-        if (stopped) break;
         await session.sendCustomMessage(
           {
             customType: "orchestrator.request",
@@ -2362,7 +2400,8 @@ async function runQueuedPrompts(): Promise<void> {
         const runs = agentRuns;
         // Otherwise a prompt OMP refuses to send, e.g. over a spending cap,
         // counts as sent.
-        const forwarded = await sendToAgent(prompt.text, prompt.images, { throwOnDrop: true });
+        const forwarded = await sendToAgent(prompt, { throwOnDrop: true });
+        endHandover();
         // A command may have asked the agent something without waiting for it.
         while (extensionSends.size) await Promise.allSettled(extensionSends);
         await session.waitForIdle();
@@ -2383,6 +2422,7 @@ async function runQueuedPrompts(): Promise<void> {
           durationMs: Date.now() - startedAt,
         });
         currentTurnId = undefined;
+        endHandover();
         sentTexts.clear();
         noteTyped();
         unnoted.clear();
@@ -2399,7 +2439,7 @@ async function handle(req: any): Promise<unknown> {
   // A request that crossed `session.hibernated` on its way here would be
   // accepted by a process that is about to exit, and lost with it.
   if (leaving && !req.type.startsWith("worker.")) {
-    throw new Error("This session has just been put to sleep. Send it again to wake it.");
+    throw new Error(ASLEEP);
   }
   // Any host request is activity — the hibernation clock restarts.
   lastActivityMs = Date.now();
@@ -2409,10 +2449,12 @@ async function handle(req: any): Promise<unknown> {
       if (busy && req.payload.whenBusy === "reject") throw new Error("Session is busy");
 
       const atts = Array.isArray(req.payload.attachments) ? req.payload.attachments : [];
-      const command = atts.length ? undefined : parseBuiltinCommand(String(req.payload.text));
+      const typed = String(req.payload.text);
+      const command =
+        atts.length || callsOwnCommand(session, typed) ? undefined : parseBuiltinCommand(typed);
       if (command) {
         assertMayRun(command);
-        emitTyped(String(req.payload.text));
+        emitTyped(typed, req.payload.messageId);
         void startCommand(command);
         return { accepted: true, mode: "started" };
       }
@@ -2421,7 +2463,7 @@ async function handle(req: any): Promise<unknown> {
       // (loadImageInput handles resize/size caps/format quirks); other files
       // are referenced by path so the agent reads them with its own tools.
       const stopsBefore = stops;
-      let promptText = String(req.payload.text);
+      let promptText = typed;
       const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
       for (const a of atts) {
         if (a?.kind === "image" && a.path) {
@@ -2447,20 +2489,35 @@ async function handle(req: any): Promise<unknown> {
         }
       }
 
+      const deadline = Date.now() + PATIENCE_MS;
+      const orDeadline = (settled: Promise<void>) =>
+        Promise.race([settled, Bun.sleep(deadline - Date.now())]);
       // Stop answers before the run it ended has wound up. This one starts after it.
-      while (stopped && ownedRun) await new Promise<void>((done) => onRunEnd.push(done));
+      if (stopped && ownedRun) {
+        await orDeadline(new Promise((done) => onRunEnd.push(done)));
+        if (stopped && ownedRun && stops === stopsBefore)
+          throw new Error("What you stopped has not ended yet. Send this again in a moment.");
+      }
+      if (req.payload.whenBusy !== "queue")
+        while (handover && Date.now() < deadline) await orDeadline(handover);
+      if (!ownedRun) await saveSession();
       if (stops !== stopsBefore) throw new Error(CALLED_OFF.prompt);
+      const message = { text: promptText, images, id: req.payload.messageId };
       const nowBusy = ownedRun || Boolean(s.isStreaming);
       if (nowBusy && req.payload.whenBusy === "reject") throw new Error("Session is busy");
       // During /compact the request that waits for it has not begun, so there
       // is nothing to steer yet.
       if (nowBusy && req.payload.whenBusy !== "queue" && !exclusiveCommand) {
-        finalizer!.steer(promptText);
-        session.setAdvisorEnabled(false);
-        void sendToAgent(promptText, images, { streamingBehavior: "steer" }).catch(failRequest);
+        // An extension's command is code. Should it have something for the agent,
+        // that starts a run, which reopens the answer by itself.
+        if (!isExtensionCommand(session, promptText)) {
+          finalizer!.steer(promptText);
+          session.setAdvisorEnabled(false);
+        }
+        void sendToAgent(message, { streamingBehavior: "steer" }).catch(failRequest);
         return { accepted: true, mode: "steered" };
       }
-      return { accepted: true, mode: startRequest(promptText, images) ? "started" : "queued" };
+      return { accepted: true, mode: startRequest(message) ? "started" : "queued" };
     }
 
     case "session.abort": {
@@ -2550,7 +2607,9 @@ async function handle(req: any): Promise<unknown> {
 
     case "session.rewindPoints": {
       const notes = typedNotes(sessionManager.getEntries());
-      const points = session.getUserMessagesForBranching();
+      // OMP lists what an earlier rewind left behind as well.
+      const current = new Set(sessionManager.getBranch().map((entry) => entry.id));
+      const points = session.getUserMessagesForBranching().filter((p) => current.has(p.entryId));
       return {
         points: points.map((p) => ({ ...p, text: notes.get(p.entryId) ?? p.text })),
       };
@@ -2718,6 +2777,13 @@ async function handle(req: any): Promise<unknown> {
       const p = pendingUi.get(String(req.payload.requestId));
       if (!p) return { ok: false };
       pendingUi.delete(String(req.payload.requestId));
+      // Whoever reads the history later has to see that it was answered.
+      emit({
+        type: "approval.resolved",
+        sessionId: boot.sessionId,
+        approvalId: String(req.payload.requestId),
+        optionId: req.payload.cancelled ? "cancelled" : "ok",
+      });
       p.resolve({ value: req.payload.value, cancelled: Boolean(req.payload.cancelled) });
       return { ok: true };
     }

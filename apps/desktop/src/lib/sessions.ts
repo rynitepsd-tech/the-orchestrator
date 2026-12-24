@@ -9,13 +9,21 @@
 
 import {
   type ApprovalMode,
+  ASLEEP,
   CALLED_OFF,
   type DiscoveredSession,
   type ProductEvent,
   type SessionLaunchConfig,
 } from "@orchestrator/protocol";
 import { engine } from "../engine-client";
-import { lastIndex, type SessionView, typedText, useStore, workerGone } from "../store";
+import {
+  type ComposerDraft,
+  lastIndex,
+  type SessionView,
+  typedText,
+  useStore,
+  workerGone,
+} from "../store";
 import type { Attachment, Upload } from "./attachments";
 
 const report = (e: unknown) => useStore.getState().setEngineError(e as never);
@@ -27,13 +35,16 @@ let shows = 0;
  * pull them off it.
  */
 function returnHere(): (id: string) => void {
-  const { mainView, visibleSessionId } = useStore.getState();
+  const { mainView, visibleSessionId, moves } = useStore.getState();
   const mine = ++shows;
   return (id) => {
     const now = useStore.getState();
     if (mine !== shows) return;
     if (now.visibleSessionId !== visibleSessionId && now.visibleSessionId !== id) return;
-    if (now.mainView === mainView) now.select(id);
+    // Gone and back again: something else may be under way here by now.
+    if (now.mainView === mainView) {
+      if (now.moves === moves || now.visibleSessionId === id) now.select(id);
+    }
     // Settings is open by now. It lies over this page, so the session waits under it.
     else useStore.setState({ visibleSessionId: id });
   };
@@ -45,7 +56,11 @@ export async function loadDiscovered(): Promise<void> {
     const st = useStore.getState();
     st.setDiscovered(res.sessions);
     // Prune remembered-open paths whose session files no longer exist.
-    const known = new Set(res.sessions.map((d) => d.path));
+    // One that is open may have no file yet.
+    const known = new Set([
+      ...res.sessions.map((d) => d.path),
+      ...Object.values(st.sessions).map((v) => v.summary.ompSessionPath),
+    ]);
     const pruned = st.prefs.openSessionPaths.filter((p) => known.has(p));
     if (pruned.length !== st.prefs.openSessionPaths.length) {
       st.updatePrefs({ openSessionPaths: pruned });
@@ -89,7 +104,7 @@ export const asDiscovered = (v: SessionView): DiscoveredSession => ({
   projectPath: v.summary.projectPath,
   workspaceMode: v.summary.workspaceMode,
   title: v.summary.title,
-  messageCount: v.summary.messageCount,
+  firstMessage: v.transcript.find((i) => i.kind === "user")?.text || undefined,
   sizeBytes: 0,
   openInThisApp: false,
 });
@@ -244,6 +259,22 @@ function returnLost(id: string, old: SessionView, events: ProductEvent[]): void 
   });
 }
 
+/** Let a session go. Its conversation stays on disk, listed as closed or as archived. */
+export async function closeSession(sessionId: string, archive = false): Promise<void> {
+  const st = useStore.getState();
+  const path = st.sessions[sessionId]?.summary.ompSessionPath;
+  if (path) {
+    const { openSessionPaths, archivedSessions } = st.prefs;
+    st.updatePrefs({
+      openSessionPaths: openSessionPaths.filter((p) => p !== path),
+      archivedSessions: archive ? [...new Set([...archivedSessions, path])] : archivedSessions,
+    });
+  }
+  st.removeSession(sessionId);
+  await engine.request("sessions.close", { sessionId }).catch(() => {});
+  await loadDiscovered();
+}
+
 const asked = (v: SessionView): boolean => v.transcript.some((i) => i.kind === "user");
 
 /** Make sure a session has a process to talk to. False when the user has closed it. */
@@ -256,12 +287,25 @@ export async function wake(sessionId: string): Promise<boolean> {
   return Boolean(await openSession(asDiscovered(v), { show: false }));
 }
 
+const failedWith = (e: unknown, message: string) =>
+  (e as { message?: string } | undefined)?.message === message;
+
+/** Run a request, once more if the session went to sleep just as it was sent. */
+async function wakingAgain(sessionId: string, run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (e) {
+    if (!failedWith(e, ASLEEP) || !(await wake(sessionId))) throw e;
+    await run();
+  }
+}
+
 /** Ask something of a session, asleep or not, and show the error when it fails. */
 export async function onLive(sessionId: string, run: () => Promise<unknown>): Promise<void> {
   try {
-    if (await wake(sessionId)) await run();
+    if (await wake(sessionId)) await wakingAgain(sessionId, run);
   } catch (e) {
-    report(e);
+    if (useStore.getState().sessions[sessionId]) report(e);
   }
 }
 
@@ -297,6 +341,8 @@ export function takeBackUnseen(sessionId: string): void {
 const PROMPT_TIMEOUT_MS = 10 * 60_000;
 /** Per session, the last message to leave: they leave in the order they were sent. */
 const leaving = new Map<string, Promise<unknown>>();
+/** What came back of those, so that the next one goes behind it. */
+const returned = new Map<string, ComposerDraft>();
 let sent = 0;
 
 /** `uploads` are files that are still being stored. The message goes when they are. */
@@ -340,25 +386,35 @@ export async function sendPrompt(
     // Closed by the user meanwhile.
     if (!useStore.getState().sessions[sessionId]) return;
     if (uploads.length) st.setItemAttachments(sessionId, messageId, files);
-    await engine.request(
-      "session.prompt",
-      {
-        sessionId,
-        text,
-        whenBusy,
-        attachments: files.length ? files.map(({ kind, path }) => ({ kind, path })) : undefined,
-      },
-      PROMPT_TIMEOUT_MS,
+    const sentFiles = files.length ? files.map(({ kind, path }) => ({ kind, path })) : undefined;
+    await wakingAgain(sessionId, () =>
+      engine.request(
+        "session.prompt",
+        { sessionId, text, whenBusy, attachments: sentFiles, messageId },
+        PROMPT_TIMEOUT_MS,
+      ),
     );
   } catch (e) {
     // The send failed: the bubble must not sit there looking delivered, and its
     // text goes back to the composer. One that is no longer there under this id
     // was seen by the agent after all.
-    if (st.removeTranscriptItem(sessionId, messageId))
-      st.giveBack(sessionId, { text, attachments: files });
-    if ((e as { message?: string }).message !== CALLED_OFF.prompt) report(e);
+    if (st.removeTranscriptItem(sessionId, messageId)) {
+      const before = returned.get(sessionId);
+      st.giveBack(sessionId, { text, attachments: files }, before);
+      returned.set(sessionId, {
+        text: [before?.text, text].filter((t) => t?.trim()).join("\n\n"),
+        attachments: [...(before?.attachments ?? []), ...files],
+      });
+    }
+    // Closing a session calls off what was on its way there.
+    if (!useStore.getState().sessions[sessionId]) return;
+    if (!failedWith(e, CALLED_OFF.prompt)) report(e);
   } finally {
     onItsWay.delete(messageId);
+    if (leaving.get(sessionId) === turn) {
+      leaving.delete(sessionId);
+      returned.delete(sessionId);
+    }
   }
 }
 

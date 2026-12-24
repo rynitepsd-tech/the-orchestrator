@@ -34,6 +34,9 @@ const OMP_COMMANDS = ["compact", "context", "usage", "todo", "reload", "rename"]
  */
 const HOST_COMMANDS = ["model", "fast", "slow"] as const;
 
+/** How OMP marks the command files it brings along. */
+export const BUNDLED = "bundled";
+
 type OmpCommand = (typeof OMP_COMMANDS)[number];
 type HostCommand = (typeof HOST_COMMANDS)[number];
 
@@ -70,6 +73,23 @@ export interface BuiltinCommand {
    * turn and resuming it, which the harness would take for the end of the task.
    */
   exclusive: boolean;
+}
+
+/**
+ * Whether the project or the user has a command of the name `text` calls. That
+ * one runs, also where a built-in or its alias is called the same.
+ */
+export function callsOwnCommand(
+  session: Pick<AgentSession, "customCommands" | "slashCommands" | "extensionRunner">,
+  text: string,
+): boolean {
+  const name = /^\/(\S+)/.exec(text)?.[1];
+  if (!name) return false;
+  return (
+    session.customCommands.some(({ command }) => command.name === name) ||
+    session.slashCommands.some((command) => command.name === name && command.source !== BUNDLED) ||
+    Boolean(session.extensionRunner?.getCommand(name))
+  );
 }
 
 /** The built-in command `text` calls, when it is one the app offers. */

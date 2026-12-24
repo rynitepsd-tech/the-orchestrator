@@ -21,6 +21,7 @@ import {
 } from "@orchestrator/omp-adapter";
 import type { TaskPhase } from "@orchestrator/protocol";
 import {
+  ASLEEP,
   encodeFrame,
   FrameDecoder,
   isActiveRunState,
@@ -54,7 +55,7 @@ const UNTITLED = "New session";
 
 /** For a request that crossed the worker's `session.hibernated` on the way. */
 const asleep = (): Error =>
-  Object.assign(new Error("This session has just been put to sleep. Send it again to wake it."), {
+  Object.assign(new Error(ASLEEP), {
     kind: "engine",
     retryable: true,
   });

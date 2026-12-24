@@ -177,6 +177,20 @@ describe("assistant messages", () => {
   });
 });
 
+test("a message that is only a picture is there, live and after a resume", () => {
+  const row = message({
+    role: "user",
+    content: [{ type: "image", data: "AAAA", mimeType: "image/png" }],
+  });
+  const picture = { text: "", attachments: [{ kind: "image", name: "Image" }] };
+  expect(replay("user.message", [row])).toMatchObject([picture]);
+  const live = new EventMapper({ sessionId: "S1" }).map({
+    type: "message_start",
+    message: row.message,
+  });
+  expect(live).toMatchObject([picture]);
+});
+
 test("a tool card is the same live and after a resume", () => {
   const rows: Array<[name: string, args: Record<string, unknown>, details: object]> = [
     [

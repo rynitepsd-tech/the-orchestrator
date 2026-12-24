@@ -434,7 +434,8 @@ export interface DiscoveredSession {
   title: string;
   created?: string;
   modified?: string;
-  messageCount: number;
+  /** The start of the first message, on one line. */
+  firstMessage?: string;
   sizeBytes: number;
   /** True when this app currently has the session open in a runtime. */
   openInThisApp: boolean;

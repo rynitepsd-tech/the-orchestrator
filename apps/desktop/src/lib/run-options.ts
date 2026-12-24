@@ -1,6 +1,6 @@
 /** Switching what a session runs with, with a word when it is refused. */
 
-import type { ApprovalMode } from "@orchestrator/protocol";
+import type { AdvisorConfig, ApprovalMode } from "@orchestrator/protocol";
 import { engine } from "../engine-client";
 import { useStore } from "../store";
 import type { SessionPreset } from "./prefs";
@@ -56,6 +56,21 @@ async function applyOptions(sessionId: string, preset: SessionPreset): Promise<v
   }
 }
 
+/** The store updates only after the worker confirms, from its echo. */
+async function setReviewers(
+  sessionId: string,
+  now: AdvisorConfig[],
+  wanted: AdvisorConfig[],
+): Promise<AdvisorConfig[]> {
+  if (JSON.stringify(now) === JSON.stringify(wanted)) return now;
+  const { advisors } = await engine.request("session.advisors.set", {
+    sessionId,
+    advisors: wanted.map((a) => ({ ...a })),
+  });
+  useStore.getState().setSessionAdvisors(sessionId, advisors);
+  return advisors;
+}
+
 async function switchModel(sessionId: string, model: string, thinkingLevel?: string) {
   const r = await engine.request("session.setModel", { sessionId, model, thinkingLevel });
   if (!r.ok) throw { kind: "model-unavailable", message: `The model ${model} is not available.` };
@@ -85,20 +100,21 @@ export function applyPreset(sessionId: string, preset: SessionPreset): Promise<v
   pick.done = before.then(() =>
     onLive(sessionId, async () => {
       if (picked.get(sessionId) !== pick) return;
-      // One after the other: which options there are depends on the model. When
-      // that is refused, nothing else of the preset belongs on the old one.
-      if (preset.model) await switchModel(sessionId, preset.model, preset.thinkingLevel);
-      await applyOptions(sessionId, preset);
       // The preset is the whole launch contract, so its advisor roster applies
       // too — reviewers start/stop to match (an advisor-less preset stops them).
-      // The store updates only after the worker confirms, from its echo.
-      const r = await engine.request("session.advisors.set", {
-        sessionId,
-        advisors: preset.advisors.map((a) => ({ ...a })),
-      });
-      const st = useStore.getState();
-      st.setSessionAdvisors(sessionId, r.advisors);
-      st.setSessionPreset(sessionId, preset.name);
+      // First, because it is refused while the agent works.
+      const before = useStore.getState().sessions[sessionId]?.advisors ?? [];
+      const reviewed = await setReviewers(sessionId, before, preset.advisors);
+      // One after the other: which options there are depends on the model. When
+      // that is refused, nothing of the preset belongs on the old one.
+      try {
+        if (preset.model) await switchModel(sessionId, preset.model, preset.thinkingLevel);
+      } catch (e) {
+        await setReviewers(sessionId, reviewed, before).catch(() => {});
+        throw e;
+      }
+      await applyOptions(sessionId, preset);
+      useStore.getState().setSessionPreset(sessionId, preset.name);
     }),
   );
   return pick.done;

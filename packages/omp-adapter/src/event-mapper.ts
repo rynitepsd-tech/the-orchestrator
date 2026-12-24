@@ -158,6 +158,7 @@ export class EventMapper {
               messageId: `${sessionId}:u${++this.#messageSeq}`,
               sourceEntryId: this.#ctx.sourceEntryId?.(ev.message),
               text: textOf(ev.message),
+              attachments: picturesOf(ev.message),
             },
           ];
         }
@@ -598,6 +599,13 @@ export function textOf(message: any): string {
     .filter((p: any) => p?.type === "text" && typeof p.text === "string")
     .map((p: any) => p.text)
     .join("");
+}
+
+/** The pictures in a message, which say nothing of the files they came from. */
+export function picturesOf(message: any): Array<{ kind: "image"; name: string }> | undefined {
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const pictures = content.filter((p: any) => p?.type === "image");
+  return pictures.length ? pictures.map(() => ({ kind: "image", name: "Image" })) : undefined;
 }
 
 /**

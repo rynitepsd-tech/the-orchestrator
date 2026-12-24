@@ -39,6 +39,16 @@ function skillPrompt(entry: unknown): TextEntry | undefined {
   };
 }
 
+/** `/fix 12` from the user's own commands: OMP stores the command's text, the worker what was typed. */
+function typedNote(entry: unknown): { entryId?: unknown; text?: unknown } | undefined {
+  const e = entry as {
+    type?: unknown;
+    customType?: unknown;
+    data?: { entryId?: unknown; text?: unknown };
+  } | null;
+  return e?.type === "custom" && e.customType === "orchestrator.typed" ? e.data : undefined;
+}
+
 function textEntry(entry: unknown): TextEntry | undefined {
   if (
     !entry ||
@@ -143,6 +153,13 @@ async function scanSession(
   let incomplete = false;
   const candidates = new Set<string>();
   const published = new Set<string>();
+  // What was typed for a message is noted after it, but before the reply.
+  const held: TextEntry[] = [];
+  let wanted = true;
+  const show = (entry?: TextEntry) => {
+    for (const next of [...held.splice(0), ...(entry ? [entry] : [])]) wanted &&= visit(next);
+    return wanted;
+  };
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
@@ -182,12 +199,20 @@ async function scanSession(
       const answer = committedAnswer(entry);
       if (answer && candidates.has(answer.id) && !published.has(answer.id)) {
         published.add(answer.id);
-        if (!visit(answer)) break;
+        if (!show(answer)) break;
+        continue;
+      }
+      const note = typedNote(entry);
+      if (note) {
+        const message = held.find((e) => e.id === note.entryId);
+        if (message && typeof note.text === "string") message.text = note.text;
         continue;
       }
       const text = textEntry(entry) ?? skillPrompt(entry);
-      if (text && !visit(text)) break;
+      if (text?.role === "user") held.push(text);
+      else if (text && !show(text)) break;
     }
+    show();
     return incomplete || !verified;
   } finally {
     lines.close();

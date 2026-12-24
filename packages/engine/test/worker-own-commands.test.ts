@@ -8,7 +8,13 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProductEvent, RequestPayloads, ResponsePayloads } from "@orchestrator/protocol";
+import { searchSessions } from "@orchestrator/omp-adapter";
+import {
+  CALLED_OFF,
+  type ProductEvent,
+  type RequestPayloads,
+  type ResponsePayloads,
+} from "@orchestrator/protocol";
 import { SentTexts } from "../src/worker/typed-text";
 import { useHarness, waitFor } from "./harness";
 import { type ScriptStep, script } from "./mock-provider";
@@ -33,6 +39,12 @@ function project(tag: string): string {
     join(path, ".claude", "commands", "fix.md"),
     "---\ndescription: Fix an issue\n---\nFix it with a test. Details: $ARGUMENTS\n",
   );
+  // Names OMP has too: a command, and another name for one.
+  for (const name of ["todo", "refresh"])
+    writeFileSync(
+      join(path, ".claude", "commands", `${name}.md`),
+      `---\ndescription: My own ${name}\n---\nMy own ${name}: $ARGUMENTS\n`,
+    );
   mkdirSync(join(path, ".omp", "extensions"), { recursive: true });
   writeFileSync(
     join(path, ".omp", "extensions", "hello.ts"),
@@ -41,6 +53,16 @@ function project(tag: string): string {
 }
 `,
   );
+  for (const [name, body] of Object.entries({
+    quiet: "return undefined;",
+    slow: `await Bun.sleep(1500); return ${JSON.stringify(`Slowly: ${script(busy, submit)}`)};`,
+  })) {
+    mkdirSync(join(path, ".omp", "commands", name), { recursive: true });
+    writeFileSync(
+      join(path, ".omp", "commands", name, "index.ts"),
+      `export default () => ({ name: "${name}", description: "", async execute() { ${body} } });\n`,
+    );
+  }
   return path;
 }
 
@@ -55,7 +77,9 @@ const create = async (config: Partial<RequestPayloads["sessions.create"]>): Prom
     })
   ).sessionId;
 
-const ask = <T extends "session.prompt" | "session.transcript" | "session.rewindPoints">(
+const ask = <
+  T extends "session.prompt" | "session.transcript" | "session.rewindPoints" | "slash.list",
+>(
   type: T,
   payload: RequestPayloads[T],
 ) => h.manager.route<ResponsePayloads[T]>(payload.sessionId, type, payload);
@@ -69,10 +93,11 @@ describe("a command from the project", () => {
     const path = project("live");
     const sessionId = await create({ projectPath: path });
     const text = `/fix ${script(submit)}`;
-    await ask("session.prompt", { sessionId, text });
+    await ask("session.prompt", { sessionId, text, messageId: "u7" });
     expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
     expect(finishedFor(sessionId)[0]?.runState).toBe("completed");
     expect(shown(sessionId)).toEqual([text]);
+    expect(eventsOfType(sessionId, "user.message")[0]?.sentId).toBe("u7");
 
     const { points } = await ask("session.rewindPoints", { sessionId });
     expect(points.map((p) => p.text)).toEqual([text]);
@@ -93,7 +118,32 @@ describe("a command from the project", () => {
       { sessionId: again, entryId: points[0]!.entryId },
     );
     expect(rewound.editorText).toBe(text);
+
+    // What was rewound is still in the file, and no longer on offer.
+    expect((await ask("session.rewindPoints", { sessionId: again })).points).toEqual([]);
+
+    // Search finds what the conversation shows, not the file behind it.
+    const saved = (await h.manager.discoverSessions()).filter((s) => s.path === resumeSessionPath);
+    expect((await searchSessions(saved, "/fix MOCK")).hits.map((hit) => hit.role)).toEqual([
+      "user",
+    ]);
+    expect((await searchSessions(saved, "Fix it with a test")).hits).toEqual([]);
+    expect(saved[0]?.firstMessage).toStartWith("Fix it");
   }, 150_000);
+
+  test("runs in place of OMP's own of that name, or that goes by it", async () => {
+    const sessionId = await create({ projectPath: project("names") });
+    const { commands } = await ask("slash.list", { sessionId });
+    for (const name of ["todo", "refresh"]) {
+      const listed = commands.filter((command) => command.name === name);
+      expect(listed).toMatchObject([{ description: `My own ${name}`, group: "prompt" }]);
+      const before = finishedFor(sessionId).length;
+      await ask("session.prompt", { sessionId, text: `/${name} ${script(submit)}` });
+      expect(await waitFor(() => finishedFor(sessionId).length > before, 45_000)).toBe(true);
+    }
+    expect(finishedFor(sessionId).map((e) => e.runState)).toEqual(["completed", "completed"]);
+    expect(eventsOfType(sessionId, "session.notice")).toEqual([]);
+  }, 90_000);
 
   test("is told apart from what else is sent while the agent works", async () => {
     const sessionId = await create({ projectPath: project("steer") });
@@ -106,6 +156,30 @@ describe("a command from the project", () => {
     expect(shown(sessionId)).toEqual([first, "and a plain one", "/fix 12", "and another"]);
   }, 90_000);
 });
+
+test("a command that says nothing to the agent does not lend its name to the next", async () => {
+  const sessionId = await create({ projectPath: project("quiet") });
+  await ask("session.prompt", { sessionId, text: script(busy, submit) });
+  expect(await waitFor(() => eventsOfType(sessionId, "tool.start").length > 0)).toBe(true);
+  for (const text of ["/quiet", "/fix 12"])
+    await ask("session.prompt", { sessionId, text, whenBusy: "steer" });
+  expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
+  expect(shown(sessionId).slice(1)).toEqual(["/quiet", "/fix 12"]);
+  const { points } = await ask("session.rewindPoints", { sessionId });
+  expect(points.at(-1)?.text).toBe("/fix 12");
+}, 60_000);
+
+test("a message sent before the first has reached the agent comes after it", async () => {
+  // A new session is saved first, and a command can take its time.
+  for (const first of [script(busy, submit), "/slow down"]) {
+    const sessionId = await create({ projectPath: project("early") });
+    await ask("session.prompt", { sessionId, text: first });
+    await ask("session.prompt", { sessionId, text: "and this", whenBusy: "steer" });
+    expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
+    expect(shown(sessionId)).toEqual([first, "and this"]);
+    expect(finishedFor(sessionId)).toHaveLength(1);
+  }
+}, 120_000);
 
 test("an extension's command is a message too, though the agent gets none", async () => {
   const sessionId = await create({ projectPath: project("extension") });
@@ -128,13 +202,41 @@ test("a message sent right after Stop runs when the stopped one has settled", as
   expect(shown(sessionId).at(-1)).toBe(next);
 }, 90_000);
 
+test("the first message of a session, stopped at once, is given back or in the session", async () => {
+  const sessionId = await create({ projectPath: project("first") });
+  const text = script(submit);
+  const sent = ask("session.prompt", { sessionId, text }).then(
+    () => true,
+    (e) => {
+      expect(e.message).toBe(CALLED_OFF.prompt);
+      return false;
+    },
+  );
+  await h.manager.route(sessionId, "session.abort", { sessionId });
+  if (await sent) {
+    expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
+    expect(shown(sessionId)).toEqual([text]);
+  } else {
+    // Nothing was said in it, so it is not one to go back to.
+    const path = h.manager.list().find((s) => s.sessionId === sessionId)!.ompSessionPath;
+    await h.manager.close(sessionId);
+    expect((await h.manager.discoverSessions()).filter((s) => s.path === path)).toEqual([]);
+  }
+}, 60_000);
+
 test("messages are recognised in the order they were sent", () => {
   const sent = new SentTexts();
-  for (const text of ["plain", "/one", "/two", "plain"]) sent.add(text);
-  expect(sent.take("plain")).toBeUndefined();
-  expect(sent.take("what one stands for")).toBe("/one");
-  expect(sent.take("plain")).toBeUndefined();
-  expect(sent.take("what two stands for")).toBe("/two");
+  sent.add({ text: "plain", id: "u1" });
+  sent.add({ text: "/code", id: "u2" });
+  sent.add({ text: "/one", expanded: "what one stands for", id: "u3" });
+  const two = sent.add({ text: "/two" });
+  sent.add({ text: "plain", id: "u5" });
+  expect(sent.take("plain")?.id).toBe("u1");
+  expect(sent.take("what one stands for")).toMatchObject({ text: "/one", id: "u3" });
+  expect(sent.take("plain")?.id).toBe("u5");
+  expect(sent.take("what the code said")).toMatchObject({ text: "/code", id: "u2" });
+  expect(sent.drop(two)).toBe(true);
+  expect(sent.drop(two)).toBe(false);
   // What an extension says in the user's name was not typed.
   expect(sent.take("something else")).toBeUndefined();
 });

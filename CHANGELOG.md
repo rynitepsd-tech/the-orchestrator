@@ -56,15 +56,25 @@
   every session while another one was starting or pushing.
 - **A sleeping session does what you ask of it.** Renaming, rewinding, switching its model or
   preset and changing its reviewers wake it first. They used to fail, sometimes without a word.
-- **Your own slash commands show as you typed them**, not as the text of the file behind them.
+- **Your own slash commands show as you typed them**, not as the text of the file behind them, and
+  search finds them that way.
 - **Nothing you typed gets lost.** Text and attachments stay when a session fails to start or a
   message fails to send, and when you open Settings, switch pages or wake a sleeping session. A
   half-typed answer to a question stays too. Messages the agent had not seen when you pressed Stop
   go back into the message box.
+- **Every message is on screen once.** Sending the same text twice, two pictures without text, or
+  something that looks like a password could hide a message or show it double. Pictures no longer
+  disappear from a conversation you come back to.
+- **A task on the home screen keeps its folder.** Looking at a session of another project could move
+  a half-written task there. A session that starts while you write no longer takes over the page.
+- **Two files dropped together no longer replace each other** when their names look alike.
+- **Rewind goes to the message you picked**, also when a command or a picture came before it.
+- **A session you close is listed under Closed right away**, with the first message as a preview.
 - **Restarting the engine leaves finished sessions as they were.** They sleep until your next
   message instead of being marked as interrupted. Stopping a turn no longer restarts its session,
   so a dev server it left running stays up.
 - **The Changes panel shows staged and unstaged edits together**, with line counts that add up.
+- **Moving a project folder keeps the presets and approval modes** of its sessions.
 - **Forking a session makes one copy.** It could leave a second one in the list.
 - **A sign-in that waits for the browser can be cancelled.**
 - **Reopening a session whose model is gone works**, and says which model it uses instead.

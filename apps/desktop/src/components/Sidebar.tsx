@@ -16,6 +16,7 @@ import { composing } from "../lib/keys";
 import { modelLabel, useModelLabel } from "../lib/models";
 import { basename, projectDisplayName } from "../lib/prefs";
 import { sessionStatus, wantsUser } from "../lib/sessionStatus";
+import { closeSession } from "../lib/sessions";
 import { activeTask, type SessionView, taskPhaseLabel, useStore } from "../store";
 import { UpdateButton } from "./Header";
 import {
@@ -264,10 +265,14 @@ export function Sidebar({
       if (res.moved.length > 0) {
         const map = new Map(res.moved.map((m) => [m.from, m.to]));
         const remap = (paths: string[]) => paths.map((p) => map.get(p) ?? p);
+        const remapKeys = <T,>(byPath: Record<string, T>) =>
+          Object.fromEntries(Object.entries(byPath).map(([p, v]) => [map.get(p) ?? p, v]));
         updatePrefs({
           openSessionPaths: remap(prefs.openSessionPaths),
           sessionOrder: remap(prefs.sessionOrder),
           archivedSessions: remap(prefs.archivedSessions),
+          sessionPresetByPath: remapKeys(prefs.sessionPresetByPath),
+          sessionApprovalByPath: remapKeys(prefs.sessionApprovalByPath),
         });
       }
       if (res.errors.length > 0) {
@@ -928,12 +933,12 @@ function SessionRow({
   );
 }
 
-/** Secondary line under a session on disk: `[folder ·] N messages`. */
+/** Secondary line under a session on disk: `[folder ·] what it began with`. */
 function DiscoveredSub({ d, folder }: { d: DiscoveredSession; folder?: boolean }): JSX.Element {
   return (
     <span className="truncate">
       {folder && `${basename(d.projectPath ?? d.cwd)} · `}
-      {d.messageCount} message{d.messageCount === 1 ? "" : "s"}
+      {d.firstMessage ?? "No messages"}
     </span>
   );
 }
@@ -1043,9 +1048,6 @@ function SessionMenu({
   onFork: (sessionId: string) => void;
 }): JSX.Element | null {
   const view = useStore((s) => s.sessions[sessionId]);
-  const updatePrefs = useStore((s) => s.updatePrefs);
-  const prefs = useStore((s) => s.prefs);
-  const removeSession = useStore((s) => s.removeSession);
   const setRenameTarget = useStore((s) => s.setRenameTarget);
   if (!view) return null;
   const s = view.summary;
@@ -1096,37 +1098,15 @@ function SessionMenu({
       <MenuItem
         icon={<CloseIcon />}
         onSelect={act(() => {
-          // Close the live worker and drop the row. The OMP transcript is
-          // untouched and reappears under "Closed" — an explicit
-          // close is the one action that demotes a session from its project
-          // group across relaunches.
-          void engine.request("sessions.close", { sessionId }).catch(() => {});
-          if (s.ompSessionPath) {
-            updatePrefs({
-              openSessionPaths: prefs.openSessionPaths.filter((p) => p !== s.ompSessionPath),
-            });
-          }
-          removeSession(sessionId);
+          // The one action that demotes a session from its project group
+          // across relaunches.
+          void closeSession(sessionId);
         })}
       >
         {running ? "Stop and close" : "Close"}
       </MenuItem>
       {s.ompSessionPath && (
-        <MenuItem
-          icon={<ArchiveIcon />}
-          onSelect={act(() => {
-            // Close AND hide from the closed-sessions list. Local-only: the
-            // OMP transcript on disk is never touched.
-            void engine.request("sessions.close", { sessionId }).catch(() => {});
-            updatePrefs({
-              openSessionPaths: prefs.openSessionPaths.filter((p) => p !== s.ompSessionPath),
-              archivedSessions: prefs.archivedSessions.includes(s.ompSessionPath!)
-                ? prefs.archivedSessions
-                : [...prefs.archivedSessions, s.ompSessionPath!],
-            });
-            removeSession(sessionId);
-          })}
-        >
+        <MenuItem icon={<ArchiveIcon />} onSelect={act(() => void closeSession(sessionId, true))}>
           {running ? "Stop, close and archive" : "Close and archive"}
         </MenuItem>
       )}

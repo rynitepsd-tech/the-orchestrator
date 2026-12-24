@@ -32,6 +32,7 @@ import {
   SessionManager,
 } from "@oh-my-pi/pi-coding-agent";
 import { realizesServiceTierSetting } from "@oh-my-pi/pi-coding-agent/config/service-tier";
+import { isEmptySession } from "@oh-my-pi/pi-coding-agent/session/session-listing";
 import { getAgentDbPath } from "@oh-my-pi/pi-utils/dirs";
 import {
   type AdvisorConfig,
@@ -382,6 +383,14 @@ export async function fetchProviderQuotas(auth: AuthStorage): Promise<ProviderQu
 // Sessions
 // ---------------------------------------------------------------------------
 
+/** One line of it is all there is room for. OMP says "(no messages)" where there is none. */
+function firstMessage(text: unknown): string | undefined {
+  const line = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return line && line !== "(no messages)" ? line.slice(0, 160) : undefined;
+}
+
 /**
  * List persisted OMP sessions.
  *
@@ -402,7 +411,10 @@ export async function discoverSessions(projectPath?: string): Promise<Discovered
     return ok;
   };
 
-  return (raw ?? []).map((s) => {
+  // A session is saved with its first request. One that was stopped before it
+  // said anything has nothing to go back to.
+  const worthKeeping = (raw ?? []).filter((s) => !isEmptySession(s));
+  return worthKeeping.map((s) => {
     const cwd = String(s.cwd ?? "");
     return {
       ompSessionId: String(s.id ?? ""),
@@ -411,7 +423,7 @@ export async function discoverSessions(projectPath?: string): Promise<Discovered
       title: String(s.title ?? "").trim() || "Untitled session",
       created: toIso(s.created),
       modified: toIso(s.modified),
-      messageCount: Number(s.messageCount ?? 0),
+      firstMessage: firstMessage(s.firstMessage),
       sizeBytes: Number(s.size ?? 0),
       openInThisApp: false,
       // A session whose project folder is gone (deleted checkout, temp dir)

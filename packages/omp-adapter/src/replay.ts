@@ -28,6 +28,7 @@ import { type ProductEvent, redactText, redactValue } from "@orchestrator/protoc
 import {
   advisorEventsFromCard,
   assistantBody,
+  picturesOf,
   servedModelOf,
   textOf,
   todoPhases,
@@ -124,13 +125,15 @@ export function replayEventsFromEntries(sessionId: string, entries: any[]): Prod
 
     if (msg.role === "user") {
       const text = textOf(msg);
-      if (text) {
+      const attachments = picturesOf(msg);
+      if (text || attachments) {
         push({
           type: "user.message",
           sessionId,
           messageId: String(entry.id ?? `${sessionId}:ru${++seq}`),
           sourceEntryId: entry.id,
           text,
+          attachments,
         });
       }
       continue;

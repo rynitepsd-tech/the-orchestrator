@@ -4,6 +4,7 @@
  * One exhaustive switch over the protocol's request union, so adding a request
  * type without handling it is a type error rather than a runtime surprise.
  */
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -220,7 +221,8 @@ export async function handleRequest(
         .slice(-80);
       const dir = join(tmpdir(), "orchestrator-attachments");
       mkdirSync(dir, { recursive: true });
-      const path = join(dir, `${Date.now().toString(36)}-${safe}`);
+      // Not the time: two files dropped together are stored in the same millisecond.
+      const path = join(dir, `${randomUUID().slice(0, 8)}-${safe}`);
       writeFileSync(path, Buffer.from(b64, "base64"));
       return { path };
     }

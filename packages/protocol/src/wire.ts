@@ -192,6 +192,8 @@ export interface RequestPayloads {
     attachments?: Array<{ kind: "image" | "file"; path: string }>;
     /** How to handle a prompt sent while the agent is already running. */
     whenBusy?: "steer" | "queue" | "reject";
+    /** The sender's own id for the message, to know it by when it is reported. */
+    messageId?: string;
   };
   "session.abort": { sessionId: SessionId };
   "session.compact": { sessionId: SessionId };
@@ -558,6 +560,9 @@ export function isEngineEventFrame(v: unknown): v is EngineEventFrame {
   const o = v as Record<string, unknown>;
   return typeof o.sequence === "number" && typeof o.event === "object" && o.event !== null;
 }
+
+/** What a request fails with when the process has just let the session go. Asked again, it wakes. */
+export const ASLEEP = "This session has just been put to sleep. Send it again to wake it.";
 
 /** What a request fails with because the user called it off. The UI does not report these. */
 export const CALLED_OFF = {

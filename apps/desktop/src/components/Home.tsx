@@ -55,29 +55,33 @@ export function Home({
     () => [...new Set([...prefs.recentProjects, ...prefs.pinnedProjects])],
     [prefs.recentProjects, prefs.pinnedProjects],
   );
+  // A task half written here survives a look at another page or session.
+  const [kept] = useState(() => useStore.getState().homeDraft);
   // Seed from the session the user just left; fall back to the recents list.
   const [projectPath, setProjectPath] = useState(
-    () => defaultProjectPath(useStore.getState()) || projects[0] || "",
+    () => kept?.projectPath || defaultProjectPath(useStore.getState()) || projects[0] || "",
   );
   const workspace = useWorkspaceChoice(projectPath, disabled);
   // "New session in this project" while Home is already open.
+  const was = useRef(requested);
   useEffect(() => {
-    if (requested) setProjectPath(requested);
+    if (requested && requested !== was.current) setProjectPath(requested);
+    was.current = requested;
   }, [requested]);
-  // A task half written here survives a look at another page or session.
-  const [kept] = useState(() => useStore.getState().homeDraft);
   const [text, setText] = useState(kept?.text ?? "");
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>(
     kept?.approvalMode ?? "always-ask",
   );
-  const files = useAttachments(kept?.attachments ?? [], (late) =>
-    useStore.getState().giveBackHome({ ...draft.current, text: "", attachments: late }),
-  );
-  const { attachments, setAttachments } = files;
-  const draft = useRef({ text, attachments, approvalMode });
-  draft.current = { text, attachments, approvalMode };
   /** The task here is on its way: `launch` clears the page, or leaves it to be sent again. */
   const [starting, setStarting] = useState(false);
+  const files = useAttachments(
+    kept?.attachments ?? [],
+    (late) => useStore.getState().giveBackHome({ ...draft.current, text: "", attachments: late }),
+    starting,
+  );
+  const { attachments, setAttachments } = files;
+  const draft = useRef({ text, attachments, approvalMode, projectPath });
+  draft.current = { text, attachments, approvalMode, projectPath };
   const gone = useRef(false);
   useEffect(() => {
     const st = useStore.getState();
@@ -97,6 +101,9 @@ export function Home({
     if (seenRev.current === homeRev || !st.homeDraft) return;
     seenRev.current = homeRev;
     const back = st.homeDraft;
+    const { text, attachments } = draft.current;
+    // It was written for that folder. What is being written now is for this one.
+    if (back.projectPath && !text.trim() && !attachments.length) setProjectPath(back.projectPath);
     setText((typed) => [back.text, typed].filter((t) => t.trim()).join("\n\n"));
     setAttachments((now) => [...back.attachments, ...now]);
     st.setHomeDraft(undefined);
@@ -125,7 +132,7 @@ export function Home({
     if (!canLaunch || gone.current) return;
     gone.current = true;
     setStarting(true);
-    const task = { text, approvalMode, attachments };
+    const task = { text, approvalMode, attachments, projectPath };
     const uploads = await Promise.allSettled(files.takeUploads().map((u) => u.stored));
     let failure: unknown;
     for (const r of uploads) {
@@ -218,7 +225,7 @@ export function Home({
             }}
           />
           <div className="composer-controls">
-            <AttachButton onClick={() => void files.pick()} disabled={disabled} />
+            <AttachButton onClick={() => void files.pick()} disabled={disabled || starting} />
             {/* The launch contract, changeable and sticky. */}
             <PresetSelect
               value={preset?.name}
