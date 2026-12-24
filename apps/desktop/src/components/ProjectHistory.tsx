@@ -7,6 +7,7 @@ import type { ProjectDecision, SessionSearchHit } from "@orchestrator/protocol";
 import type { JSX, KeyboardEvent } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { engine } from "../engine-client";
+import { composing } from "../lib/keys";
 import { projectDisplayName } from "../lib/prefs";
 import { useStore } from "../store";
 import {
@@ -82,7 +83,7 @@ export function PanelSearch({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key !== "Escape" || !value) return;
+          if (e.key !== "Escape" || !value || composing(e)) return;
           e.preventDefault();
           e.stopPropagation();
           onChange("");

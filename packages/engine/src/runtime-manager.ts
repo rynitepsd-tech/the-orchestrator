@@ -37,25 +37,22 @@ import {
   workspaceForPath,
   workspaceForSession,
 } from "@orchestrator/omp-adapter";
-import type {
-  AdvisorConfig,
-  DiscoveredSession,
-  ModelInfo,
-  ProductEvent,
-  ProviderInfo,
-  ProviderQuota,
-  ResponsePayloads,
-  SessionLaunchConfig,
-  SessionSummary,
-  UsageBreakdown,
-} from "@orchestrator/protocol";
 import {
-  type AuthLifecycleEvent,
-  createLoginController,
-  type LoginController,
-  SIGN_IN_CANCELLED,
-} from "./auth-login";
+  type AdvisorConfig,
+  CALLED_OFF,
+  type DiscoveredSession,
+  type ModelInfo,
+  type ProductEvent,
+  type ProviderInfo,
+  type ProviderQuota,
+  type ResponsePayloads,
+  type SessionLaunchConfig,
+  type SessionSummary,
+  type UsageBreakdown,
+} from "@orchestrator/protocol";
+import { type AuthLifecycleEvent, createLoginController, type LoginController } from "./auth-login";
 import { appSupportDir, logger } from "./logging";
+import { RequestLanes } from "./request-lanes";
 import { UsageIndex } from "./usage-index";
 import { type TestProvider, type WorkerSpawnEnv, WorkerSupervisor } from "./worker/supervisor";
 
@@ -72,11 +69,14 @@ export class RuntimeManager {
   readonly #opts: RuntimeManagerOptions;
   readonly #usageIndex = new UsageIndex();
   readonly #agentDir: string;
+  readonly lanes = new RequestLanes();
   #supervisor!: WorkerSupervisor;
 
   #authStorage: unknown;
   #modelRegistry: unknown;
   #modelsCache: ModelInfo[] | null = null;
+  /** Settles when no refresh of the catalogue is under way any more. */
+  #refreshing: Promise<unknown> = Promise.resolve();
 
   constructor(opts: RuntimeManagerOptions) {
     this.#opts = opts;
@@ -94,6 +94,9 @@ export class RuntimeManager {
     this.#authStorage = await openAuthStorage(this.#agentDir);
     this.#modelRegistry = newModelRegistry(this.#authStorage as never);
     void (this.#modelRegistry as any)?.refreshInBackground?.();
+    this.#refreshing = Promise.resolve(
+      (this.#modelRegistry as any)?.awaitBackgroundRefresh?.(),
+    ).catch(() => {}); // discovery failed outright; the bundled catalogue stands
 
     this.#supervisor = new WorkerSupervisor({
       agentDir: this.#agentDir,
@@ -117,28 +120,21 @@ export class RuntimeManager {
   // -------------------------------------------------------------------------
 
   async models(refresh = false): Promise<ModelInfo[]> {
-    if (refresh) {
-      this.#modelsCache = null;
-      try {
-        await (this.#modelRegistry as any)?.refresh?.();
-      } catch {
-        /* keep last-known-good catalogue rather than emptying the picker */
-      }
-    }
+    if (refresh) await this.#refresh();
     if (!this.#modelsCache) {
-      // Let boot-time discovery settle FIRST. `refreshInBackground()` in
-      // init() is fire-and-forget, and the UI asks for the catalogue the
-      // instant the engine reports ready — so this used to snapshot the
-      // bundled catalogue mid-flight and then cache it forever. Every model
-      // the provider announced after the pinned OMP release (a new GPT or
-      // Claude, or the account-scoped Codex list) stayed invisible until the
-      // app was restarted into a luckier race.
+      // Let discovery settle FIRST. `refreshInBackground()` in init() is
+      // fire-and-forget, and the UI asks for the catalogue the instant the
+      // engine reports ready — so this used to snapshot the bundled catalogue
+      // mid-flight and then cache it forever. Every model the provider
+      // announced after the pinned OMP release (a new GPT or Claude, or the
+      // account-scoped Codex list) stayed invisible until the app was restarted
+      // into a luckier race. The same goes for a refresh another view asked for.
       //
       // Bounded, because discovery talks to every configured provider: one
       // unreachable endpoint must not hold the model picker empty. On timeout
       // the bundled catalogue is served but NOT cached, so the next call
       // retries instead of freezing the incomplete list in place.
-      const settled = await this.#awaitDiscovery();
+      const settled = await this.#catalogueSettled();
       const models = listModels(this.#modelRegistry as never, this.#authStorage as never);
       if (!settled) return models;
       this.#modelsCache = models;
@@ -146,16 +142,30 @@ export class RuntimeManager {
     return this.#modelsCache;
   }
 
-  /** True when discovery finished; false when it outran its budget. */
-  async #awaitDiscovery(timeoutMs = 8_000): Promise<boolean> {
-    const pending = (this.#modelRegistry as any)?.awaitBackgroundRefresh?.();
-    if (!pending) return true;
+  /**
+   * Read the catalogue again, one refresh at a time: one that began before a
+   * sign-in and ended after it would take the new models away again.
+   */
+  #refresh(): Promise<unknown> {
+    // Whoever asks from now on waits for the new list.
+    this.#modelsCache = null;
+    this.#refreshing = this.#refreshing.then(async () => {
+      try {
+        await (this.#modelRegistry as any)?.refresh?.();
+      } catch {
+        /* keep last-known-good catalogue rather than emptying the picker */
+      }
+      this.#modelsCache = null;
+    });
+    return this.#refreshing;
+  }
+
+  /** True when no refresh is under way; false when it outran its budget. */
+  async #catalogueSettled(timeoutMs = 8_000): Promise<boolean> {
     const timer = Promise.withResolvers<false>();
     const handle = setTimeout(() => timer.resolve(false), timeoutMs);
     try {
-      return await Promise.race([pending.then(() => true), timer.promise]);
-    } catch {
-      return true; // discovery failed outright; the bundled catalogue stands
+      return await Promise.race([this.#refreshing.then(() => true), timer.promise]);
     } finally {
       clearTimeout(handle);
     }
@@ -207,11 +217,14 @@ export class RuntimeManager {
    * Sessions with a live worker are skipped — the single-writer rule that
    * guards resume applies to relocation too.
    */
-  async relocateSessions(
+  relocateSessions(
     fromCwd: string,
     toCwd: string,
   ): Promise<{ moved: Array<{ from: string; to: string }>; skipped: string[]; errors: string[] }> {
-    return relocateProjectSessions(fromCwd, toCwd, this.#supervisor.openSessionPaths());
+    // One at a time: asked twice, the second finds the files already moved.
+    return this.lanes.run("sessions.relocate", () =>
+      relocateProjectSessions(fromCwd, toCwd, this.#supervisor.openSessionPaths()),
+    );
   }
 
   async projectAdvisors(projectPath: string): Promise<AdvisorConfig[]> {
@@ -262,7 +275,7 @@ export class RuntimeManager {
           }
           throw e;
         }
-        await this.#afterCredentialChange();
+        await this.#refresh();
         emitLifecycle({ type: "engine.auth", provider, status: "done" });
         return { ok: true, message: "API key saved." };
       }
@@ -283,8 +296,15 @@ export class RuntimeManager {
         }
         emitLifecycle(e);
       });
+      const earlier = this.#logins.get(provider);
       this.#logins.set(provider, controller);
       try {
+        if (earlier) {
+          // Both would wait for the browser on the same port, so the older one
+          // ends, and gets a moment to let go of it.
+          earlier.cancel();
+          await Bun.sleep(50);
+        }
         const loginPromise = login(provider, controller.ctrl) as Promise<
           OAuthLoginIdentity | undefined
         >;
@@ -292,7 +312,7 @@ export class RuntimeManager {
         // cancellation — observe it so it never surfaces as unhandled.
         loginPromise.catch(() => {});
         const identity = await Promise.race([loginPromise, controller.failure]);
-        await this.#afterCredentialChange();
+        await this.#refresh();
         emitLifecycle({ type: "engine.auth", provider, status: "done" });
         if (identity?.accessOff) {
           // The login is stored but serves nothing, so what the provider does
@@ -320,7 +340,7 @@ export class RuntimeManager {
       emitLifecycle({ type: "engine.auth", provider, status: "failed", message });
       throw Object.assign(
         new Error(
-          message === SIGN_IN_CANCELLED
+          message === CALLED_OFF.signIn
             ? message
             : `Sign-in with ${providerDisplayName(provider)} failed: ${message}`,
         ),
@@ -365,7 +385,7 @@ export class RuntimeManager {
         { kind: "auth" },
       );
     }
-    await this.#afterCredentialChange();
+    await this.#refresh();
     const still = (await this.providers()).find((p) => p.name === provider);
     const name = still?.displayName ?? provider;
     const removed = still?.authenticated
@@ -379,16 +399,6 @@ export class RuntimeManager {
         still?.manageUrl ? ` Check at ${still.manageUrl}` : ""
       }`,
     };
-  }
-
-  /** Fresh credentials change what the catalogue considers available. */
-  async #afterCredentialChange(): Promise<void> {
-    this.#modelsCache = null;
-    try {
-      await (this.#modelRegistry as any)?.refresh?.();
-    } catch {
-      /* catalogue refresh is best-effort */
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -495,15 +505,26 @@ export class RuntimeManager {
     );
   }
 
+  /** Wait until the session's workspace is not being shipped or integrated. */
+  workspaceFree(sessionId: string): Promise<void> {
+    return this.#supervisor.workspaceFree(sessionId);
+  }
+
+  /** What is known of a session, also after its worker has stopped. */
+  summary(sessionId: string): SessionSummary | undefined {
+    return this.#supervisor.summary(sessionId);
+  }
+
   /** Forward a session-scoped request to the owning worker. */
   route<T = unknown>(sessionId: string, type: string, payload: unknown): Promise<T> {
     return this.#supervisor.route<T>(sessionId, type, payload);
   }
 
-  async close(sessionId: string): Promise<void> {
+  close(sessionId: string): Promise<void> {
     // Deliberately does NOT clear the session's rows from the usage index:
     // closing a session is a UI action; the tokens were still spent.
-    await this.#supervisor.close(sessionId);
+    this.#supervisor.noteClosing(sessionId);
+    return this.lanes.interrupt(sessionId, () => this.#supervisor.close(sessionId));
   }
 
   async shutdown(): Promise<void> {
@@ -511,9 +532,15 @@ export class RuntimeManager {
     // process mid-shutdown, the debounced usage records must already be on
     // disk — they are the one thing here that cannot be rebuilt.
     this.#usageIndex.flush();
+    for (const login of this.#logins.values()) login.cancel();
     await this.#supervisor?.shutdown();
     // Workers may have shared final records while they drained.
     this.#usageIndex.flush();
+  }
+
+  /** End what a shutdown that is under way has not ended yet, without asking. */
+  killWorkers(): void {
+    this.#supervisor?.killWorkers();
   }
 
   // -------------------------------------------------------------------------

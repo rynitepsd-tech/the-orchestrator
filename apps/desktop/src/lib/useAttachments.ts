@@ -1,42 +1,70 @@
 /** Attachment state plus the paste, drop and pick handlers every composer needs. */
 
 import type { ClipboardEvent, DragEvent } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
-import { type Attachment, pickFileAttachments, storeBlob } from "./attachments";
+import { type Attachment, pickFileAttachments, storeBlob, type Upload } from "./attachments";
 
-export function useAttachments(initial: Attachment[] = []) {
+/** `onLate` gets what is ready only after its composer has left the screen. */
+export function useAttachments(initial: Attachment[], onLate: (late: Attachment[]) => void) {
   const [attachments, setAttachments] = useState(initial);
   const [dragOver, setDragOver] = useState(false);
+  /** Files still being stored. One that a message has taken along is no longer in here. */
+  const uploads = useRef(new Set<Upload>());
+  const [uploading, setUploading] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
-  const pick = async () => {
-    const picked = await pickFileAttachments();
-    if (picked.length) setAttachments((prev) => [...prev, ...picked]);
+  const add = (ready: Attachment[]) => {
+    if (!ready.length) return;
+    if (mounted.current) setAttachments((prev) => [...prev, ...ready]);
+    else onLate(ready);
   };
 
-  const addBlobs = async (files: File[]) => {
-    for (const f of files) {
-      try {
-        const att = await storeBlob(f);
-        setAttachments((prev) => [...prev, att]);
-      } catch (e) {
-        useStore.getState().setEngineError(e as never);
-      }
-    }
+  const upload = (file: File) => {
+    const up = storeBlob(file);
+    uploads.current.add(up);
+    setUploading(true);
+    const ours = () => {
+      const still = uploads.current.delete(up);
+      setUploading(uploads.current.size > 0);
+      return still;
+    };
+    up.stored.then(
+      (ready) => {
+        if (ours()) add([ready]);
+      },
+      (e) => {
+        if (ours()) useStore.getState().setEngineError(e);
+      },
+    );
   };
 
   const take = (e: ClipboardEvent | DragEvent, list?: FileList) => {
     const files = Array.from(list ?? []).filter((f) => f.size > 0);
     if (!files.length) return;
     e.preventDefault();
-    void addBlobs(files);
+    for (const f of files) upload(f);
   };
 
   return {
     attachments,
     setAttachments,
     remove: (i: number) => setAttachments((prev) => prev.filter((_, j) => j !== i)),
-    pick,
+    pick: async () => add(await pickFileAttachments()),
+    uploading,
+    /** Hand over the files that are not stored yet, for a message that waits for them. */
+    takeUploads: (): Upload[] => {
+      const taken = [...uploads.current];
+      uploads.current.clear();
+      setUploading(false);
+      return taken;
+    },
     dragOver,
     onPaste: (e: ClipboardEvent) => take(e, e.clipboardData?.files),
     dropZone: {

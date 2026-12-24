@@ -36,7 +36,7 @@ import type {
 } from "@orchestrator/protocol";
 import { isActiveRunState } from "@orchestrator/protocol";
 import { create } from "zustand";
-import { loadPrefs, type Prefs, type SessionPreset, savePrefs } from "./lib/prefs";
+import { basename, loadPrefs, type Prefs, type SessionPreset, savePrefs } from "./lib/prefs";
 
 // ---------------------------------------------------------------------------
 // Transcript items — the renderable form of the event stream
@@ -211,13 +211,6 @@ export interface ComposerDraft {
   attachments: Array<{ kind: "image" | "file"; name: string; path: string }>;
 }
 
-export interface ComposerPrefill {
-  sessionId: string;
-  text: string;
-  /** Replaces the composer's attachments when given. */
-  attachments?: ComposerDraft["attachments"];
-}
-
 export type InspectorTab = "changes" | "files" | "usage" | "preview" | "history";
 
 /** A file opened for preview in the inspector, from a clicked file link. */
@@ -289,6 +282,14 @@ interface AppState {
   signingIn?: string;
   /** Parked composer drafts, keyed by session id (see ComposerDraft). */
   drafts: Record<string, ComposerDraft>;
+  /** Counts the times text was put back into a draft: the composer on screen reads it again. */
+  draftRev: number;
+  /** The same for the task on the home screen. */
+  homeRev: number;
+  /** Half-typed answers to questions from the agent, keyed by request id. */
+  answerDrafts: Record<string, string>;
+  /** Session files whose process is being started right now. */
+  opening: string[];
 
   // global usage centre
   globalUsage?: GlobalUsageState;
@@ -312,8 +313,6 @@ interface AppState {
   renameTarget?: string;
   /** Project path being renamed (display alias only). */
   renameProjectTarget?: string;
-  /** Text handed to the composer (e.g. a rewound message returned for editing). */
-  composerPrefill?: ComposerPrefill;
   transcriptJump?: { sessionId: string; entryId: string };
 
   // updater
@@ -332,7 +331,22 @@ interface AppState {
   setDiscovered(d: DiscoveredSession[]): void;
   setChanges(projectId: string, c: GitChanges): void;
   setGlobalUsage(u: GlobalUsageState): void;
-  addSession(s: SessionSummary, advisors: AdvisorConfig[], opts?: { resumed?: boolean }): void;
+  addSession(
+    s: SessionSummary,
+    advisors: AdvisorConfig[],
+    opts?: {
+      resumed?: boolean;
+      /** Open its page. On unless it is false. */
+      show?: boolean;
+    },
+  ): void;
+  /** A session whose process was gone has a new one, with this account of the conversation. */
+  sessionWoke(
+    id: string,
+    summary: SessionSummary,
+    advisors: AdvisorConfig[],
+    history: ProductEvent[],
+  ): void;
   removeSession(id: string): void;
   /** Drag reorder: move one session next to another in the sidebar. */
   moveSession(dragId: string, targetId: string): void;
@@ -360,7 +374,6 @@ interface AppState {
   setQuitConfirm(q?: { running: number }): void;
   setRenameTarget(id?: string): void;
   setRenameProjectTarget(path?: string): void;
-  setComposerPrefill(p?: ComposerPrefill): void;
   setTranscriptJump(target?: { sessionId: string; entryId: string }): void;
   /** Show the no-session home screen, remembering the departed session's folder. */
   goHome(): void;
@@ -379,11 +392,55 @@ interface AppState {
   setUpdateAvailable(u?: { version: string; notes?: string }): void;
   setUpdateBusy(busy: boolean): void;
   markAllInterrupted(reason: string): void;
-  /** Roll back an optimistic transcript item (e.g. a send that failed). */
-  removeTranscriptItem(sessionId: string, itemId: string): void;
+  /** Roll back an optimistic transcript item (e.g. a send that failed). False when it is gone. */
+  removeTranscriptItem(sessionId: string, itemId: string): boolean;
   /** Park or update a session's composer draft; empty drafts are dropped. */
   setDraft(sessionId: string, draft: ComposerDraft): void;
   clearDraft(sessionId: string): void;
+  /** Put text back into a session's composer, before whatever was typed there since. */
+  giveBack(sessionId: string, draft: ComposerDraft): void;
+  /** Put a task that could not be started back on the home screen. */
+  giveBackHome(draft: NonNullable<AppState["homeDraft"]>): void;
+  /** The files of a message that was shown before all of them were stored. */
+  setItemAttachments(sessionId: string, itemId: string, files: ComposerDraft["attachments"]): void;
+  setAnswerDraft(requestId: string, text?: string): void;
+  setOpening(path: string, on: boolean): void;
+}
+
+/**
+ * "Visible" for unread purposes means actually watched: the right session, not
+ * covered by Settings or another page, AND a focused window — a finish while
+ * the app is ⌘-Tabbed away must still mark unread (and notify).
+ */
+export function watched(
+  s: Pick<AppState, "visibleSessionId" | "mainView">,
+  sessionId: string,
+): boolean {
+  return s.visibleSessionId === sessionId && s.mainView === "sessions" && document.hasFocus();
+}
+
+/**
+ * The worker names attached files to the agent in lines at the end of the
+ * message, and the message comes back with them. Here they are attachments
+ * again. `typed` is what the user wrote, without any such line.
+ */
+const ATTACHED =
+  /(?:(?:^|\n\n)(?:Attached file: [^\n]*|\[Attached image could not be loaded: [^\n]*\]))+$/;
+
+export function splitAttachments(message: string): ComposerDraft & { typed: string } {
+  const at = message.search(ATTACHED);
+  if (at < 0) return { typed: message, text: message, attachments: [] };
+  const typed = message.slice(0, at);
+  const lines = message.slice(at).split("\n\n").filter(Boolean);
+  const files = lines.filter((l) => l.startsWith("Attached file: "));
+  return {
+    typed,
+    text: [typed, ...lines.filter((l) => !files.includes(l))].filter(Boolean).join("\n\n"),
+    attachments: files.map((l) => {
+      const path = l.slice("Attached file: ".length);
+      return { kind: "file", name: basename(path), path };
+    }),
+  };
 }
 
 let itemSeq = 0;
@@ -396,6 +453,11 @@ const nextId = () => `i${++itemSeq}`;
  */
 const pendingEvents = new Map<string, ProductEvent[]>();
 const PENDING_CAP = 500;
+const takePending = (id: string): ProductEvent[] => {
+  const events = pendingEvents.get(id) ?? [];
+  pendingEvents.delete(id);
+  return events;
+};
 
 export const useStore = create<AppState>((set, get) => ({
   engineStage: "starting",
@@ -408,6 +470,10 @@ export const useStore = create<AppState>((set, get) => ({
   order: [],
   changes: {},
   drafts: {},
+  draftRev: 0,
+  homeRev: 0,
+  answerDrafts: {},
+  opening: [],
   prefs: loadPrefs(),
   mainView: "sessions",
   settingsSection: "general",
@@ -468,10 +534,12 @@ export const useStore = create<AppState>((set, get) => ({
             }
           : s.prefs;
       if (prefs !== s.prefs) savePrefs(prefs);
+      const id = summary.sessionId;
+      const show = opts?.show !== false;
       return {
         sessions: {
           ...s.sessions,
-          [summary.sessionId]: {
+          [id]: {
             summary,
             transcript: [],
             tasks: {},
@@ -488,18 +556,33 @@ export const useStore = create<AppState>((set, get) => ({
           },
         },
         // Newest first: a fresh session belongs at the top of its project group.
-        order: [summary.sessionId, ...s.order],
-        visibleSessionId: summary.sessionId,
-        mainView: "sessions",
+        order: [id, ...s.order],
+        visibleSessionId: show ? id : s.visibleSessionId,
+        mainView: show ? "sessions" : s.mainView,
         prefs,
       };
     });
-    // Drain any events that raced ahead of the create response.
-    const buffered = pendingEvents.get(summary.sessionId);
-    if (buffered) {
-      pendingEvents.delete(summary.sessionId);
-      for (const e of buffered) get().apply(e);
-    }
+    for (const e of takePending(summary.sessionId)) get().apply(e);
+  },
+
+  sessionWoke: (id, summary, advisors, history) => {
+    set((s) => {
+      const v = s.sessions[id];
+      if (!v) return {};
+      const woken: SessionView = {
+        summary: { ...summary, sessionId: id, unread: v.summary.unread },
+        transcript: v.transcript,
+        tasks: {},
+        advisors,
+        advisorStates: {},
+        advisorReviewActive: false,
+        pendingInteractions: 0,
+        presetName: v.presetName,
+        approvalMode: v.approvalMode,
+      };
+      return { sessions: { ...s.sessions, [id]: rebuild(woken, history) } };
+    });
+    for (const e of takePending(summary.sessionId)) get().apply({ ...e, sessionId: id });
   },
 
   removeSession: (id) =>
@@ -509,10 +592,15 @@ export const useStore = create<AppState>((set, get) => ({
       const order = s.order.filter((x) => x !== id);
       const drafts = { ...s.drafts };
       delete drafts[id];
+      pendingEvents.delete(id);
+      const answerDrafts = { ...s.answerDrafts };
+      for (const i of s.sessions[id]?.transcript ?? [])
+        if (i.kind === "interaction") delete answerDrafts[i.requestId];
       return {
         sessions,
         order,
         drafts,
+        answerDrafts,
         // Order is newest-first, so the top row is the natural fallback.
         visibleSessionId: s.visibleSessionId === id ? order[0] : s.visibleSessionId,
       };
@@ -553,7 +641,12 @@ export const useStore = create<AppState>((set, get) => ({
       };
     }),
 
-  setMainView: (mainView) => set({ mainView }),
+  setMainView: (mainView) => {
+    set({ mainView });
+    // Back on the session's page, what finished behind another one is seen.
+    const { visibleSessionId } = get();
+    if (mainView === "sessions" && visibleSessionId) get().markRead(visibleSessionId);
+  },
   openSettings: (section) =>
     set((s) => ({
       mainView: "settings",
@@ -577,7 +670,6 @@ export const useStore = create<AppState>((set, get) => ({
   setQuitConfirm: (quitConfirm) => set({ quitConfirm }),
   setRenameTarget: (renameTarget) => set({ renameTarget }),
   setRenameProjectTarget: (renameProjectTarget) => set({ renameProjectTarget }),
-  setComposerPrefill: (composerPrefill) => set({ composerPrefill }),
   setTranscriptJump: (transcriptJump) => set({ transcriptJump }),
 
   goHome: () =>
@@ -728,14 +820,70 @@ export const useStore = create<AppState>((set, get) => ({
       return { drafts };
     }),
 
-  removeTranscriptItem: (sessionId, itemId) =>
+  giveBack: (sessionId, draft) => {
+    window.dispatchEvent(new CustomEvent("orchestrator:park-draft"));
+    set((s) => {
+      if (!s.sessions[sessionId]) return {};
+      const typed = s.drafts[sessionId];
+      return {
+        drafts: {
+          ...s.drafts,
+          [sessionId]: {
+            text: [draft.text, typed?.text].filter((t) => t?.trim()).join("\n\n"),
+            attachments: [...draft.attachments, ...(typed?.attachments ?? [])],
+          },
+        },
+        draftRev: s.draftRev + 1,
+      };
+    });
+  },
+
+  giveBackHome: (draft) =>
+    set((s) => {
+      const typed = s.homeDraft;
+      return {
+        homeDraft: {
+          text: [draft.text, typed?.text].filter((t) => t?.trim()).join("\n\n"),
+          attachments: [...draft.attachments, ...(typed?.attachments ?? [])],
+          approvalMode: typed?.approvalMode ?? draft.approvalMode,
+        },
+        homeRev: s.homeRev + 1,
+      };
+    }),
+
+  setItemAttachments: (sessionId, itemId, attachments) =>
     set((s) => {
       const v = s.sessions[sessionId];
       if (!v) return {};
-      const transcript = v.transcript.filter((i) => i.id !== itemId);
-      if (transcript.length === v.transcript.length) return {};
+      const transcript = v.transcript.map((i) =>
+        i.kind === "user" && i.id === itemId ? { ...i, attachments } : i,
+      );
       return { sessions: { ...s.sessions, [sessionId]: { ...v, transcript } } };
     }),
+
+  setAnswerDraft: (requestId, text) =>
+    set((s) => {
+      if (s.answerDrafts[requestId] === text) return {};
+      const answerDrafts = { ...s.answerDrafts };
+      // An answer that was cleared is not the same as one that was never begun.
+      if (text === undefined) delete answerDrafts[requestId];
+      else answerDrafts[requestId] = text;
+      return { answerDrafts };
+    }),
+
+  setOpening: (path, on) =>
+    set((s) => ({
+      opening: on ? [...s.opening, path] : s.opening.filter((p) => p !== path),
+    })),
+
+  removeTranscriptItem: (sessionId, itemId) => {
+    const s = get();
+    const v = s.sessions[sessionId];
+    const transcript = v?.transcript.filter((i) => i.id !== itemId);
+    if (!v || !transcript || transcript.length === v.transcript.length) return false;
+    set({ sessions: { ...s.sessions, [sessionId]: { ...v, transcript } } });
+    return true;
+  },
 
   markAllInterrupted: (reason) =>
     set((s) => {
@@ -794,24 +942,7 @@ export const useStore = create<AppState>((set, get) => ({
     const state = get();
     const view = state.sessions[sessionId];
     if (!view) return;
-    // Rebuild from scratch: replay the worker's authoritative history.
-    let next: SessionView = {
-      ...view,
-      summary: { ...view.summary, taskPhase: undefined, taskRequestId: undefined },
-      transcript: [],
-      tasks: {},
-      latestTaskId: undefined,
-      pendingInteractions: 0,
-    };
-    for (const e of events) next = reduce(next, e, true);
-    // Replay must not resurrect long-settled prompts as pending.
-    next = {
-      ...next,
-      pendingInteractions: next.transcript.filter(
-        (i) => (i.kind === "approval" || i.kind === "interaction") && i.state === "pending",
-      ).length,
-    };
-    set({ sessions: { ...state.sessions, [sessionId]: next } });
+    set({ sessions: { ...state.sessions, [sessionId]: rebuild(view, events) } });
   },
 
   apply: (e) => {
@@ -826,10 +957,7 @@ export const useStore = create<AppState>((set, get) => ({
       return;
     }
 
-    // "Visible" for unread purposes means actually watched: the right session
-    // AND a focused window — a finish while the app is ⌘-Tabbed away must
-    // still mark unread (and notify).
-    const next = reduce(view, e, state.visibleSessionId === e.sessionId && document.hasFocus());
+    const next = reduce(view, e, watched(state, e.sessionId));
 
     // A session persisting for the first time is a fresh creation: claim the
     // top slot in the persisted per-project ordering (resumes already have
@@ -865,6 +993,14 @@ export const useStore = create<AppState>((set, get) => ({
           },
         };
       }
+      // Remember which sessions are open in this app, so a relaunch keeps them
+      // under their project group instead of "Closed".
+      if (!prefs.openSessionPaths.includes(e.ompSessionPath)) {
+        prefs = {
+          ...prefs,
+          openSessionPaths: [...prefs.openSessionPaths, e.ompSessionPath].slice(-100),
+        };
+      }
       if (prefs !== state.prefs) {
         savePrefs(prefs);
         set({ prefs });
@@ -873,6 +1009,7 @@ export const useStore = create<AppState>((set, get) => ({
 
     if (next === view) return;
     set({ sessions: { ...state.sessions, [e.sessionId]: next } });
+    if (e.type === "approval.resolved") get().setAnswerDraft(e.approvalId, undefined);
   },
 }));
 
@@ -881,12 +1018,53 @@ export const useStore = create<AppState>((set, get) => ({
 // ---------------------------------------------------------------------------
 
 /** Find the LAST transcript index matching a predicate. */
-function lastIndex(t: TranscriptItem[], pred: (i: TranscriptItem) => boolean): number {
+export function lastIndex(t: TranscriptItem[], pred: (i: TranscriptItem) => boolean): number {
   for (let i = t.length - 1; i >= 0; i--) if (pred(t[i])) return i;
   return -1;
 }
 
-/** Preserve request and source identity on both appends and authoritative replacements. */
+type UserItem = Extract<TranscriptItem, { kind: "user" }>;
+/** A message the UI showed as it was sent, and the worker has not echoed yet. */
+const unechoed = (i: TranscriptItem): i is UserItem => i.kind === "user" && /^u\d+$/.test(i.id);
+/** What tells two messages apart across the engine's account of them and the UI's. */
+export const typedText = (i: { text: string }): string => splitAttachments(i.text).typed.trim();
+
+/** Rebuild a conversation from scratch by replaying the worker's authoritative history. */
+function rebuild(view: SessionView, events: ProductEvent[]): SessionView {
+  let next: SessionView = {
+    ...view,
+    summary: { ...view.summary, taskPhase: undefined, taskRequestId: undefined },
+    transcript: [],
+    tasks: {},
+    latestTaskId: undefined,
+    pendingInteractions: 0,
+  };
+  for (const e of events) next = reduce(next, e, true);
+  // A message still on its way is not in there yet, and the view has the only
+  // copy. One that has arrived by now shows as one more of the same text.
+  const arrived = new Map<string, number>();
+  const count = (i: UserItem, by: number) =>
+    arrived.set(typedText(i), (arrived.get(typedText(i)) ?? 0) + by);
+  for (const i of next.transcript) if (i.kind === "user") count(i, 1);
+  for (const i of view.transcript) if (i.kind === "user" && !unechoed(i)) count(i, -1);
+  const waiting = view.transcript.filter(unechoed).filter((i) => {
+    if ((arrived.get(typedText(i)) ?? 0) <= 0) return true;
+    count(i, -1);
+    return false;
+  });
+  const transcript = [...next.transcript, ...waiting];
+  return {
+    ...next,
+    // Old answers are not news, and reading them here is not the user reading them.
+    summary: { ...next.summary, unread: view.summary.unread },
+    transcript,
+    // Replay must not resurrect long-settled prompts as pending.
+    pendingInteractions: transcript.filter(
+      (i) => (i.kind === "approval" || i.kind === "interaction") && i.state === "pending",
+    ).length,
+  };
+}
+
 /**
  * Settle everything a session still shows as running or waiting once its
  * process is gone: no event will ever close it.
@@ -930,6 +1108,7 @@ function settleDeadWorker(v: SessionView): SessionView {
   };
 }
 
+/** Preserve request and source identity on both appends and authoritative replacements. */
 function stampTurn(prev: SessionView, next: SessionView, e: ProductEvent): SessionView {
   if (next === prev || next.transcript === prev.transcript) return next;
   const transcript = next.transcript.map((item, index) => {
@@ -1062,15 +1241,13 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
       // applied twice (rebuild included it, then the in-flight copy lands).
       // Events carry ids; applying one twice must be a no-op.
       if (t.some((x) => x.id === e.messageId)) return v;
+      const { typed, text, attachments: listed } = splitAttachments(e.text);
       // The UI adds an optimistic bubble at send time (id `u<timestamp>`), and
       // the worker echoes the same message when OMP picks it up
       // (id `<session>:u<seq>`). Reconcile the echo into the optimistic bubble
       // instead of rendering the message twice. Replay ids (`:ru<seq>`) never
       // match the optimistic pattern, so history is unaffected.
-      const echoOf = lastIndex(
-        t,
-        (x) => x.kind === "user" && /^u\d+$/.test(x.id) && x.text === e.text,
-      );
+      const echoOf = lastIndex(t, (x) => unechoed(x) && x.text === typed);
       if (echoOf >= 0) {
         const copy = [...t];
         const cur = copy[echoOf] as Extract<TranscriptItem, { kind: "user" }>;
@@ -1087,8 +1264,8 @@ function reduceInner(v: SessionView, e: ProductEvent, visible: boolean): Session
           {
             kind: "user",
             id: e.messageId,
-            text: e.text,
-            attachments: e.attachments,
+            text,
+            attachments: listed.length ? [...(e.attachments ?? []), ...listed] : e.attachments,
             // An optimistic bubble (id `u<timestamp>`) sent while a turn is
             // running has no guaranteed pickup moment — show "unread" until
             // the worker echo proves the agent saw it. "starting" is excluded:

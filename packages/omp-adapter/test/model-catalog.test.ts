@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuthStorage } from "@oh-my-pi/pi-ai";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent";
-import { listModels, slowModeAvailable } from "../src";
+import { fastModeAvailable, listModels, slowModeAvailable } from "../src";
 
 describe("model catalog against the real OMP registry", () => {
   const dir = mkdtempSync(join(tmpdir(), "orch-catalog-"));
@@ -47,6 +47,17 @@ describe("model catalog against the real OMP registry", () => {
     const extended = models.filter((m) => m.extendedContextWindow !== undefined);
     expect(extended.length).toBeGreaterThan(0);
     for (const m of extended) expect(m.extendedContextWindow!).toBeGreaterThan(m.contextWindow);
+  });
+
+  test("fast mode is offered where the provider sells priority, not everywhere", () => {
+    const fast = (key: string) => Boolean(models.find((m) => m.key === key)!.fastMode);
+    expect(fast("anthropic/claude-opus-5-5")).toBe(true);
+    expect(fast("openai/gpt-5.5")).toBe(true);
+    // The same makers' models, resold without it.
+    expect(models.some((m) => m.provider === "openrouter" && m.fastMode)).toBe(true);
+    expect(fast("snowflake/claude-opus-4-5")).toBe(false);
+    expect(fast("zenmux/anthropic/claude-3.5-haiku")).toBe(false);
+    expect(fastModeAvailable(undefined)).toBe(false);
   });
 
   test("slow mode is offered on direct Anthropic and OpenAI, not everywhere", () => {

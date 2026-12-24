@@ -122,6 +122,8 @@ export interface ModelInfo {
     cacheRead: number;
     cacheWrite: number;
   };
+  /** True when OMP's fast mode applies: the provider serves this model with priority. */
+  fastMode?: boolean;
   /**
    * True when OMP's slow mode applies: the cheaper `flex` tier on OpenAI and
    * Google, or the low-priority subscription lane on direct Anthropic.

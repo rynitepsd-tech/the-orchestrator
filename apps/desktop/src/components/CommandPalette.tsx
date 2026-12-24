@@ -17,6 +17,7 @@ import { modelLabel } from "../lib/models";
 import { projectDisplayName } from "../lib/prefs";
 import { inSession, showInTab } from "../lib/session-events";
 import { sessionStatus } from "../lib/sessionStatus";
+import { onLive } from "../lib/sessions";
 import { type SessionView, useStore } from "../store";
 import {
   AlertIcon,
@@ -241,10 +242,7 @@ export function CommandPalette(): JSX.Element {
           label: "Compact context",
           keywords: "compact session context",
           icon: <DashedCircleIcon size={16} />,
-          run: () =>
-            void engine
-              .request("session.compact", { sessionId: id })
-              .catch((e) => store.setEngineError(e)),
+          run: () => void onLive(id, () => engine.request("session.compact", { sessionId: id })),
         },
       );
       if (view.summary.ompSessionPath) {

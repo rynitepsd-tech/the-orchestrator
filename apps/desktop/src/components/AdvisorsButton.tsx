@@ -8,6 +8,7 @@ import type { JSX } from "react";
 import { useEffect, useRef, useState } from "react";
 import { engine } from "../engine-client";
 import { useModelLabel } from "../lib/models";
+import { onLive } from "../lib/sessions";
 import { type SessionView, useStore } from "../store";
 import { UsersIcon } from "./icons";
 import { ProviderIcon } from "./ui/marks";
@@ -42,11 +43,11 @@ export function AdvisorsButton({ view }: { view: SessionView }): JSX.Element {
 
   const toggle = (a: AdvisorConfig) => {
     const advisors = view.advisors.map((x) => (x.id === a.id ? { ...x, enabled: !x.enabled } : x));
-    void engine
-      .request("session.advisors.set", { sessionId, advisors })
+    void onLive(sessionId, async () => {
+      const r = await engine.request("session.advisors.set", { sessionId, advisors });
       // The store updates only after the worker confirms, from its echo.
-      .then((r) => useStore.getState().setSessionAdvisors(sessionId, r.advisors))
-      .catch((e) => useStore.getState().setEngineError(e));
+      useStore.getState().setSessionAdvisors(sessionId, r.advisors);
+    });
   };
 
   return (

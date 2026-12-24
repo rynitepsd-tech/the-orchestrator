@@ -8,6 +8,7 @@
 
 import {
   type AdvisorConfig,
+  CALLED_OFF,
   type DiscoveredSession,
   isActiveRunState,
   type SessionLaunchConfig,
@@ -57,13 +58,32 @@ import {
   setPrefsSink,
 } from "./lib/prefs";
 import { inSession, showInTab } from "./lib/session-events";
+import {
+  asDiscovered,
+  forkSession,
+  loadDiscovered,
+  onLive,
+  openSession,
+  refetchTranscript,
+  sendPrompt,
+  startSession,
+  takeBackUnseen,
+} from "./lib/sessions";
 import { applyTheme } from "./lib/theme";
 import { checkForUpdates } from "./lib/updater";
-import { inspectable, type SessionView, useStore, workerGone } from "./store";
+import {
+  type ComposerDraft,
+  inspectable,
+  type SessionView,
+  useStore,
+  watched,
+  workerGone,
+} from "./store";
 
 export function App(): JSX.Element {
   const s = useStore();
-  const [creating, setCreating] = useState(false);
+  /** The New session sheet whose session is being started. */
+  const [creating, setCreating] = useState<number>();
   const [restoring, setRestoring] = useState(false);
   const [source, setSource] = useState<SessionSource>();
   const [sourceLoading, setSourceLoading] = useState(false);
@@ -157,19 +177,17 @@ export function App(): JSX.Element {
       // the Usage panel doesn't show launch-time numbers all day.
       if (e.type === "session.finished") void refreshQuotas();
 
-      // Remember which sessions are open in this app, so a relaunch keeps
-      // them under their project group instead of "Previous sessions".
-      if (e.type === "session.persisted" && e.ompSessionPath) {
-        const open = st.prefs.openSessionPaths;
-        if (!open.includes(e.ompSessionPath)) {
-          st.updatePrefs({ openSessionPaths: [...open, e.ompSessionPath].slice(-100) });
-        }
-      }
+      // Nobody will read what was still waiting to be seen by then.
+      if (
+        (e.type === "session.finished" && e.runState === "interrupted") ||
+        (e.type === "session.failed" && e.error.kind === "engine")
+      )
+        takeBackUnseen(e.sessionId);
 
       // Publication, not the end of an agent run, is the completion boundary.
       if (e.type === "task.updated" && e.task.answer && e.task.phase === "complete") {
         const previous = before?.tasks[e.task.requestId]?.answer;
-        const watching = st.visibleSessionId === e.sessionId && document.hasFocus();
+        const watching = watched(st, e.sessionId);
         if (before && !previous && !watching && st.prefs.notifications.completion) {
           notify(`${before.summary.title} finished`, "The final answer is ready.");
         }
@@ -255,7 +273,9 @@ export function App(): JSX.Element {
         if (e.status === "failed") {
           st.setAuthNotice(undefined);
           st.setAuthPrompt(undefined);
-          if (e.message) st.setEngineError({ kind: "auth", message: e.message });
+          // Who pressed Cancel knows.
+          if (e.message && e.message !== CALLED_OFF.signIn)
+            st.setEngineError({ kind: "auth", message: e.message });
         }
       }
     };
@@ -270,6 +290,7 @@ export function App(): JSX.Element {
         st.markAllInterrupted(
           "The engine stopped. This session was interrupted; its transcript is preserved.",
         );
+        for (const id of Object.keys(st.sessions)) takeBackUnseen(id);
       }
       if (ev.kind === "launch-failed") {
         st.setEngineStage("offline");
@@ -341,53 +362,22 @@ export function App(): JSX.Element {
     return () => clearInterval(t);
   }, []);
 
-  const loadDiscovered = async () => {
-    try {
-      const res = await engine.request("sessions.discover", {});
-      const st = useStore.getState();
-      st.setDiscovered(res.sessions);
-      // Prune remembered-open paths whose session files no longer exist.
-      const known = new Set(res.sessions.map((d) => d.path));
-      const pruned = st.prefs.openSessionPaths.filter((p) => known.has(p));
-      if (pruned.length !== st.prefs.openSessionPaths.length) {
-        st.updatePrefs({ openSessionPaths: pruned });
-      }
-    } catch {
-      /* discovery is progressive enhancement */
-    }
-  };
-
-  const refetchTranscript = async (sessionId: string) => {
-    try {
-      const res = await engine.request("session.transcript", { sessionId });
-      if (res.events.length) useStore.getState().hydrateTranscript(sessionId, res.events);
-    } catch {
-      /* a dead worker has no transcript to refetch */
-    }
-  };
-
   // ---- actions ------------------------------------------------------------
-  const createSession = async (config: SessionLaunchConfig): Promise<string | undefined> => {
-    setCreating(true);
+  /** Counts the New session sheets: one that was closed must not close the next. */
+  const sheet = useRef(0);
+  useEffect(() => {
+    if (s.newSessionOpen) sheet.current++;
+  }, [s.newSessionOpen]);
+  const createFromSheet = async (config: SessionLaunchConfig) => {
+    const mine = sheet.current;
+    setCreating(mine);
     try {
-      // Open the project FIRST: if the folder is bad we fail before a worker
-      // exists, so a failed create can never orphan a process.
-      const proj = await engine.request("project.open", { path: config.projectPath });
-      const res = await engine.request("sessions.create", config);
-      useStore.getState().addProject(proj.project);
-      useStore.getState().addSession(res.session, config.advisors ?? []);
-      // The launch-time mode is already enforced worker-side; record it so
-      // the composer chip shows it and it persists across restarts.
-      if (config.approvalMode) {
-        useStore.getState().setSessionApproval(res.session.sessionId, config.approvalMode);
-      }
-      useStore.getState().setNewSession(false);
-      return res.session.sessionId;
+      await startSession(config);
+      if (sheet.current === mine) useStore.getState().setNewSession(false);
     } catch (e) {
       useStore.getState().setEngineError(e as never);
-      return undefined;
     } finally {
-      setCreating(false);
+      setCreating((now) => (now === mine ? undefined : now));
     }
   };
 
@@ -397,123 +387,29 @@ export function App(): JSX.Element {
     config: SessionLaunchConfig,
     firstMessage: string,
     presetName?: string,
-    attachments: Array<{ kind: "image" | "file"; name: string; path: string }> = [],
+    attachments: ComposerDraft["attachments"] = [],
   ): Promise<boolean> => {
-    const id = await createSession(config);
-    if (!id) return false;
-    if (presetName) useStore.getState().setSessionPreset(id, presetName);
-    sendTo(id, firstMessage, "steer", attachments);
-    return true;
-  };
-
-  // Whole-row click makes accidental double-activation easy; one resume of the
-  // same session file at a time, or two workers would fight over it.
-  const resuming = useRef<string | null>(null);
-
-  const resumeSession = async (d: DiscoveredSession): Promise<string | undefined> => {
-    if (resuming.current) return undefined;
-    resuming.current = d.path;
-    setCreating(true);
     try {
-      // Re-apply the session's remembered preset so a restart doesn't silently
-      // fall back to OMP defaults until the user reselects it. Advisors must
-      // ride along in the boot config: a resume that launches with [] runs the
-      // whole session with zero reviewers no matter what the preset says.
-      const prefs = useStore.getState().prefs;
-      const remembered = prefs.sessionPresetByPath[d.path];
-      const preset = remembered ? prefs.presets.find((p) => p.name === remembered) : undefined;
-      const oldView = Object.values(useStore.getState().sessions).find(
-        (v) => v.summary.ompSessionPath === d.path,
-      );
-      if (oldView && !workerGone(oldView) && oldView.summary.runState !== "error") {
-        useStore.getState().select(oldView.summary.sessionId);
-        return oldView.summary.sessionId;
-      }
-      // Woken, a session goes on with what it had, which may differ from its
-      // preset by now. Only one reopened from disk is told the preset again.
-      const advisors = (oldView ? oldView.advisors : (preset?.advisors ?? [])).map((a) => ({
-        ...a,
-      }));
-      // Closing an idle/stopped worker does not send a prompt. Keep its UI
-      // transcript until replacement succeeds, so failed recovery loses nothing.
-      if (oldView) await engine.request("sessions.close", { sessionId: oldView.summary.sessionId });
-      const projectPath = d.projectPath ?? d.cwd;
-      const proj = await engine.request("project.open", { path: projectPath });
-      const res = await engine.request("sessions.create", {
-        projectPath,
-        title: d.title,
-        advisors,
-        resumeSessionPath: d.path,
-        // Slow mode on Claude and extended context are runtime-only in the
-        // worker (never written to OMP's config or the session file), so a
-        // woken or recovered session must be told again what it was running.
-        slowMode: (oldView ? oldView.summary.slowMode : preset?.slowMode) || undefined,
-        extendedContext:
-          (oldView ? oldView.summary.extendedContext : preset?.extendedContext) || undefined,
-        // Restore the session's remembered approval mode at boot, so the
-        // tier gate is correct from the first tool call.
-        approvalMode: prefs.sessionApprovalByPath[d.path] as
-          | "always-ask"
-          | "write"
-          | "yolo"
-          | undefined,
-      });
-      useStore.getState().addProject(proj.project);
-      // The composer holds what is typed until it leaves the session; have it
-      // hand that over first, or it would be parked under an id that is gone.
-      window.dispatchEvent(new CustomEvent("orchestrator:park-draft"));
-      const draft = oldView && useStore.getState().drafts[oldView.summary.sessionId];
-      useStore.getState().addSession(res.session, advisors, { resumed: true });
-      if (draft) useStore.getState().setDraft(res.session.sessionId, draft);
-      if (oldView) useStore.getState().removeSession(oldView.summary.sessionId);
-      if (!oldView && preset?.model) {
-        void engine
-          .request("session.setModel", {
-            sessionId: res.session.sessionId,
-            model: preset.model,
-            thinkingLevel: preset.thinkingLevel,
-          })
-          .catch(() => {});
-      }
-      if (!oldView && preset?.fastMode) {
-        void engine
-          .request("session.setFastMode", { sessionId: res.session.sessionId, enabled: true })
-          .catch(() => {});
-      }
-      if (!oldView && preset?.slowMode) {
-        void engine
-          .request("session.setSlowMode", { sessionId: res.session.sessionId, enabled: true })
-          .catch(() => {});
-      }
-      if (!oldView && preset?.extendedContext) {
-        void engine
-          .request("session.setExtendedContext", {
-            sessionId: res.session.sessionId,
-            enabled: true,
-          })
-          .catch(() => {});
-      }
-      // Pull the persisted conversation into the view.
-      await refetchTranscript(res.session.sessionId);
-      void loadDiscovered();
-      return res.session.sessionId;
+      const id = await startSession(config);
+      if (presetName) useStore.getState().setSessionPreset(id, presetName);
+      void sendPrompt(id, firstMessage, "steer", attachments);
+      return true;
     } catch (e) {
       useStore.getState().setEngineError(e as never);
-      return undefined;
-    } finally {
-      setCreating(false);
-      resuming.current = null;
+      return false;
     }
   };
+
+  const resumeSession = (d: DiscoveredSession) =>
+    openSession(d, { show: true }).catch((e) => useStore.getState().setEngineError(e));
 
   const openSourceConversation = async (): Promise<void> => {
     if (!source) return;
     const discovered = await engine.request("sessions.discover", {});
     const d = discovered.sessions.find((entry) => entry.path === source.hit.sessionPath);
     if (!d) throw new Error("This source session is no longer available.");
-    const id = await resumeSession(d);
-    if (!id)
-      throw new Error("Could not open this conversation. The source remains available here.");
+    const id = await openSession(d, { show: true });
+    if (!id) return setSource(undefined);
     await refetchTranscript(id);
     const st = useStore.getState();
     const v = st.sessions[id];
@@ -531,23 +427,10 @@ export function App(): JSX.Element {
     setSource(undefined);
   };
 
-  const asDiscovered = (v: SessionView): DiscoveredSession => ({
-    ompSessionId: v.summary.ompSessionId ?? "",
-    path: v.summary.ompSessionPath!,
-    cwd: v.summary.workspacePath ?? v.summary.projectPath,
-    projectPath: v.summary.projectPath,
-    workspaceMode: v.summary.workspaceMode,
-    title: v.summary.title,
-    messageCount: v.summary.messageCount,
-    sizeBytes: 0,
-    openInThisApp: false,
-  });
-
   const resumeView = async (v: SessionView): Promise<void> => {
     if (!v.summary.ompSessionPath)
       throw new Error("This session has no persisted transcript to restore.");
-    if (!(await resumeSession(asDiscovered(v))))
-      throw new Error("Session could not be restored. Its transcript is preserved.");
+    await openSession(asDiscovered(v), { show: true });
   };
 
   const recoverable = new Map<string, DiscoveredSession>();
@@ -567,15 +450,14 @@ export function App(): JSX.Element {
   }
 
   const restoreSessions = async (): Promise<void> => {
-    if (restoring || resuming.current) return;
+    if (restoring) return;
     setRestoring(true);
     const failures: string[] = [];
     const total = recoverable.size;
     try {
       // Sequential restore avoids a burst of worker/MCP startup. No prompt is replayed.
       for (const d of recoverable.values()) {
-        if (!(await resumeSession(d))) failures.push(d.title);
-        useStore.getState().setMainView("inbox");
+        await openSession(d, { show: false }).catch(() => failures.push(d.title));
       }
       if (failures.length)
         throw new Error(
@@ -588,22 +470,6 @@ export function App(): JSX.Element {
     }
   };
 
-  const forkSession = useCallback(async (sessionId: string) => {
-    const st = useStore.getState();
-    const src = st.sessions[sessionId];
-    if (!src?.summary.ompSessionPath) return;
-    try {
-      const res = await engine.request("session.fork", {
-        sessionId,
-        title: `${src.summary.title} (fork)`,
-      });
-      st.addSession(res.session, src.advisors);
-      await refetchTranscript(res.session.sessionId);
-    } catch (e) {
-      st.setEngineError(e as never);
-    }
-  }, []);
-
   useEffect(() => {
     const onFork = (e: Event) => {
       const id = (e as CustomEvent).detail?.sessionId;
@@ -611,64 +477,7 @@ export function App(): JSX.Element {
     };
     window.addEventListener("orchestrator:fork", onFork);
     return () => window.removeEventListener("orchestrator:fork", onFork);
-  }, [forkSession]);
-
-  const sendTo = (
-    id: string,
-    text: string,
-    whenBusy: "steer" | "queue",
-    attachments: Array<{ kind: "image" | "file"; name: string; path: string }> = [],
-  ) => {
-    // Optimistically show the user's message immediately; the worker echoes it
-    // once OMP picks it up, and the store reconciles that echo into this
-    // bubble by id pattern + text (see reduce "user.message").
-    const messageId = `u${Date.now()}`;
-    useStore.getState().apply({
-      type: "user.message",
-      sessionId: id,
-      messageId,
-      text,
-      attachments: attachments.map((a) => ({ kind: a.kind, name: a.name, path: a.path })),
-    });
-    void engine
-      .request("session.prompt", {
-        sessionId: id,
-        text,
-        whenBusy,
-        attachments: attachments.length
-          ? attachments.map((a) => ({ kind: a.kind, path: a.path }))
-          : undefined,
-      })
-      .catch((e) => {
-        // The send failed: the bubble must not sit there looking delivered,
-        // and the text (its only surviving copy) goes back to the composer.
-        const st = useStore.getState();
-        st.removeTranscriptItem(id, messageId);
-        st.setComposerPrefill({ sessionId: id, text, attachments });
-        st.setEngineError(e);
-      });
-  };
-
-  const send = (
-    text: string,
-    whenBusy: "steer" | "queue",
-    attachments: Array<{ kind: "image" | "file"; name: string; path: string }> = [],
-  ) => {
-    if (!s.visibleSessionId) return;
-    const id = s.visibleSessionId;
-    const view = useStore.getState().sessions[id];
-    // Only the message the user just submitted is sent after recovery.
-    // The interrupted task's previous prompt is never automatically repeated.
-    if (view?.summary.ompSessionPath && workerGone(view)) {
-      void (async () => {
-        const newId = await resumeSession(asDiscovered(view));
-        if (newId) sendTo(newId, text, whenBusy, attachments);
-        else useStore.getState().setComposerPrefill({ sessionId: id, text, attachments });
-      })();
-      return;
-    }
-    sendTo(id, text, whenBusy, attachments);
-  };
+  }, []);
 
   const abort = useCallback(() => {
     const id = useStore.getState().visibleSessionId;
@@ -712,10 +521,7 @@ export function App(): JSX.Element {
       listen("menu://session-abort", () => abort()),
       listen("menu://session-compact", () => {
         const id = st().visibleSessionId;
-        if (id)
-          void engine
-            .request("session.compact", { sessionId: id })
-            .catch((e) => st().setEngineError(e));
+        if (id) void onLive(id, () => engine.request("session.compact", { sessionId: id }));
       }),
       listen("menu://session-fork", () => {
         const id = st().visibleSessionId;
@@ -732,7 +538,7 @@ export function App(): JSX.Element {
         for (const f of fns) f();
       });
     };
-  }, [abort, forkSession]);
+  }, [abort]);
 
   // ---- keyboard -----------------------------------------------------------
   useEffect(() => {
@@ -789,10 +595,14 @@ export function App(): JSX.Element {
     window.dispatchEvent(new CustomEvent("orchestrator:dismiss"));
   }, [s.paletteOpen, s.mainView, s.newSessionOpen]);
 
-  // Back from Settings, typing goes on where it was.
+  // Back from Settings, typing goes on where it was: in a dialog left open on
+  // the page, or in the message box.
   useEffect(() => {
     if (s.mainView === "sessions" && document.activeElement === document.body)
-      document.querySelector<HTMLElement>(".main-page .composer-input")?.focus();
+      (
+        document.querySelector<HTMLElement>(".main-page .modal") ??
+        document.querySelector<HTMLElement>(".main-page .composer-input")
+      )?.focus();
   }, [s.mainView]);
 
   const discoverAdvisors = useCallback(async (projectPath: string): Promise<AdvisorConfig[]> => {
@@ -825,6 +635,13 @@ export function App(): JSX.Element {
     .filter(Boolean)
     .join(" ");
 
+  const waking = Boolean(
+    view?.summary.ompSessionPath && s.opening.includes(view.summary.ompSessionPath),
+  );
+  const opensFromDisk = s.opening.some(
+    (path) => !Object.values(s.sessions).some((v) => v.summary.ompSessionPath === path),
+  );
+
   return (
     <div className="app" style={{ gridTemplateColumns: gridColumns }}>
       {s.sidebarOpen && (
@@ -839,7 +656,7 @@ export function App(): JSX.Element {
           onTogglePreview={togglePreview}
         />
         <EngineBanners />
-        {sourceLoading && (
+        {(sourceLoading || opensFromDisk) && (
           <div className="source-loading" role="status">
             <OrbitMark size={15} spinning /> Opening saved conversation…
           </div>
@@ -875,7 +692,13 @@ export function App(): JSX.Element {
                     {/* Everything waiting on the user, and the plan, dock on the
                   composer: one place to look, next to where they type. */}
                     <div className="composer-zone">
-                      {view.interrupted && view.summary.ompSessionPath && (
+                      {waking && (
+                        <div className="dock dock-notice" role="status">
+                          <OrbitMark size={15} spinning />
+                          <span>Waking this session…</span>
+                        </div>
+                      )}
+                      {view.interrupted && view.summary.ompSessionPath && !waking && (
                         <div className="dock dock-notice">
                           <StoppedIcon size={15} />
                           <span>This session was interrupted. Its transcript is safe.</span>
@@ -894,19 +717,19 @@ export function App(): JSX.Element {
                       {view.jobs && view.jobs.length > 0 && (
                         // Keyed: two sessions can each run a job of the same name.
                         <JobsDock
-                          key={view.summary.sessionId}
+                          key={`jobs:${view.summary.sessionId}`}
                           jobs={view.jobs}
                           sessionId={view.summary.sessionId}
                         />
                       )}
                       <Composer
+                        key={view.summary.sessionId}
                         sessionId={view.summary.sessionId}
                         runState={view.summary.runState}
-                        onSend={send}
+                        onSend={(...message) => void sendPrompt(view.summary.sessionId, ...message)}
                         onAbort={abort}
                         disabled={
                           s.engineStage !== "ready" ||
-                          creating ||
                           (Boolean(view.interrupted) && !view.summary.ompSessionPath)
                         }
                       />
@@ -918,11 +741,7 @@ export function App(): JSX.Element {
                   )}
                 </div>
               ) : (
-                <Home
-                  busy={creating}
-                  disabled={s.engineStage === "offline"}
-                  onLaunch={launchWithPrompt}
-                />
+                <Home disabled={s.engineStage === "offline"} onLaunch={launchWithPrompt} />
               )}
             </div>
             {inSettings && <Settings onClose={() => s.setMainView("sessions")} />}
@@ -950,7 +769,10 @@ export function App(): JSX.Element {
           onSubmit={(title) => {
             const sessionId = s.renameTarget;
             s.setRenameTarget(undefined);
-            if (sessionId) void engine.request("session.setTitle", { sessionId, title });
+            if (sessionId)
+              void onLive(sessionId, () =>
+                engine.request("session.setTitle", { sessionId, title }),
+              );
           }}
         />
       )}
@@ -979,9 +801,9 @@ export function App(): JSX.Element {
         <NewSession
           models={s.models}
           discoverAdvisors={discoverAdvisors}
-          busy={creating}
+          busy={creating !== undefined && creating === sheet.current}
           onCancel={() => s.setNewSession(false)}
-          onCreate={(c) => void createSession(c)}
+          onCreate={(c) => void createFromSheet(c)}
         />
       )}
 

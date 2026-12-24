@@ -1,8 +1,10 @@
-/** Switching a live session's speed and context options, with a word when it is refused. */
+/** Switching what a session runs with, with a word when it is refused. */
 
+import type { ApprovalMode } from "@orchestrator/protocol";
 import { engine } from "../engine-client";
 import { useStore } from "../store";
 import type { SessionPreset } from "./prefs";
+import { onLive } from "./sessions";
 
 type OptionRequest = "session.setFastMode" | "session.setSlowMode" | "session.setExtendedContext";
 
@@ -12,7 +14,7 @@ const REFUSED: Record<OptionRequest, string> = {
   "session.setExtendedContext": "Extended context could not be changed for this session.",
 };
 
-const report = (e: unknown) => useStore.getState().setEngineError(e as never);
+const summaryOf = (id: string) => useStore.getState().sessions[id]?.summary;
 
 async function setOption(type: OptionRequest, sessionId: string, enabled: boolean): Promise<void> {
   const r = await engine.request(type, { sessionId, enabled });
@@ -20,25 +22,22 @@ async function setOption(type: OptionRequest, sessionId: string, enabled: boolea
 }
 
 /** Turn one option on or off; fast and slow mode cannot be on together. */
-export async function toggleOption(
+export function toggleOption(
   type: OptionRequest,
   sessionId: string,
   enabled: boolean,
 ): Promise<void> {
-  const summary = useStore.getState().sessions[sessionId]?.summary;
-  try {
-    if (enabled && type === "session.setFastMode" && summary?.slowMode)
+  return onLive(sessionId, async () => {
+    if (enabled && type === "session.setFastMode" && summaryOf(sessionId)?.slowMode)
       await setOption("session.setSlowMode", sessionId, false);
-    if (enabled && type === "session.setSlowMode" && summary?.fastMode)
+    if (enabled && type === "session.setSlowMode" && summaryOf(sessionId)?.fastMode)
       await setOption("session.setFastMode", sessionId, false);
     await setOption(type, sessionId, enabled);
-  } catch (e) {
-    report(e);
-  }
+  });
 }
 
 /** Give a live session a preset's options: what goes off first, then what comes on. */
-export async function applyOptions(sessionId: string, preset: SessionPreset): Promise<void> {
+async function applyOptions(sessionId: string, preset: SessionPreset): Promise<void> {
   const wanted: Array<[OptionRequest, "fastMode" | "slowMode" | "extendedContext"]> = [
     ["session.setFastMode", "fastMode"],
     ["session.setSlowMode", "slowMode"],
@@ -47,12 +46,60 @@ export async function applyOptions(sessionId: string, preset: SessionPreset): Pr
   wanted.sort(([, a], [, b]) => Number(Boolean(preset[a])) - Number(Boolean(preset[b])));
   for (const [type, key] of wanted) {
     const on = Boolean(preset[key]);
-    if (on === Boolean(useStore.getState().sessions[sessionId]?.summary[key])) continue;
+    if (on === Boolean(summaryOf(sessionId)?.[key])) continue;
     try {
       await setOption(type, sessionId, on);
     } catch (e) {
       // An option the new model does not have is as good as off.
-      if (on) report(e);
+      if (on) useStore.getState().setEngineError(e as never);
     }
   }
+}
+
+async function switchModel(sessionId: string, model: string, thinkingLevel?: string) {
+  const r = await engine.request("session.setModel", { sessionId, model, thinkingLevel });
+  if (!r.ok) throw { kind: "model-unavailable", message: `The model ${model} is not available.` };
+}
+
+export const setModel = (sessionId: string, model: string, thinkingLevel?: string) =>
+  onLive(sessionId, () => switchModel(sessionId, model, thinkingLevel));
+
+export const setApproval = (sessionId: string, mode: ApprovalMode) =>
+  onLive(sessionId, async () => {
+    const r = await engine.request("session.setApprovalMode", { sessionId, mode });
+    if (r.ok) useStore.getState().setSessionApproval(sessionId, mode);
+  });
+
+/** The preset last picked for each session, and the change under way there. */
+const picked = new Map<string, { preset: SessionPreset; done: Promise<void> }>();
+
+/**
+ * Switch a session to a preset, one at a time: a session is never left with
+ * half of one and half of another. A pick that has not begun when the next one
+ * is made is skipped.
+ */
+export function applyPreset(sessionId: string, preset: SessionPreset): Promise<void> {
+  const before = picked.get(sessionId)?.done ?? Promise.resolve();
+  const pick = { preset, done: before };
+  picked.set(sessionId, pick);
+  pick.done = before.then(() =>
+    onLive(sessionId, async () => {
+      if (picked.get(sessionId) !== pick) return;
+      // One after the other: which options there are depends on the model. When
+      // that is refused, nothing else of the preset belongs on the old one.
+      if (preset.model) await switchModel(sessionId, preset.model, preset.thinkingLevel);
+      await applyOptions(sessionId, preset);
+      // The preset is the whole launch contract, so its advisor roster applies
+      // too — reviewers start/stop to match (an advisor-less preset stops them).
+      // The store updates only after the worker confirms, from its echo.
+      const r = await engine.request("session.advisors.set", {
+        sessionId,
+        advisors: preset.advisors.map((a) => ({ ...a })),
+      });
+      const st = useStore.getState();
+      st.setSessionAdvisors(sessionId, r.advisors);
+      st.setSessionPreset(sessionId, preset.name);
+    }),
+  );
+  return pick.done;
 }

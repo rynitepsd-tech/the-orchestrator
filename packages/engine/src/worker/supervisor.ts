@@ -10,10 +10,15 @@
  * worker and forwards worker events upward verbatim.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createWorkspace, projectIdFor, workspaceForSession } from "@orchestrator/omp-adapter";
+import {
+  createWorkspace,
+  projectIdFor,
+  workspaceForPath,
+  workspaceForSession,
+} from "@orchestrator/omp-adapter";
 import type { TaskPhase } from "@orchestrator/protocol";
 import {
   encodeFrame,
@@ -45,6 +50,7 @@ interface PendingRequest {
 }
 
 const STDERR_RING_SIZE = 40;
+const UNTITLED = "New session";
 
 /** For a request that crossed the worker's `session.hibernated` on the way. */
 const asleep = (): Error =>
@@ -68,6 +74,10 @@ class Worker {
   #exited = false;
   /** Set when the worker announced session.hibernated — its exit is deliberate. */
   hibernated = false;
+  /** Set as soon as its close is asked for, which may be a moment before it begins. */
+  closing = false;
+  /** Settles when the process has ended and let go of the session's file. */
+  readonly gone: Promise<void>;
   pid: number | undefined;
 
   constructor(
@@ -84,7 +94,7 @@ class Worker {
 
     void this.#pumpStdout(onEvent);
     void this.#pumpStderr();
-    void this.#proc.exited.then((code) => {
+    this.gone = this.#proc.exited.then((code) => {
       this.#exited = true;
       // Fail every in-flight request rather than leaving the host hanging.
       for (const [, p] of this.#pending) {
@@ -100,6 +110,10 @@ class Worker {
   }
   get exited(): boolean {
     return this.#exited;
+  }
+  /** On its way out, and not to be given anything new. */
+  get leaving(): boolean {
+    return this.closing || this.hibernated;
   }
 
   async #pumpStdout(onEvent: (e: ProductEvent) => void): Promise<void> {
@@ -214,14 +228,17 @@ class Worker {
       this.#proc.exited,
       new Promise((r) => setTimeout(() => r("timeout"), 5_000)),
     ]);
-    if (raced === "timeout") {
-      this.#proc.kill();
-      const raced2 = await Promise.race([
-        this.#proc.exited,
-        new Promise((r) => setTimeout(() => r("timeout"), 4_000)),
-      ]);
-      if (raced2 === "timeout") this.#proc.kill(9);
-    }
+    if (raced === "timeout") await this.kill();
+  }
+
+  /** End it without asking. SIGTERM lets it still put its own children away. */
+  async kill(): Promise<void> {
+    this.#proc.kill();
+    const raced = await Promise.race([
+      this.#proc.exited,
+      new Promise((r) => setTimeout(() => r("timeout"), 4_000)),
+    ]);
+    if (raced === "timeout") this.#proc.kill(9);
   }
 }
 
@@ -252,22 +269,45 @@ function canonicalSessionPath(p: string): string {
   }
 }
 
+/**
+ * The isolated checkout of a session whose file was never written. Nothing else
+ * says which one it was, but OMP names a session's folder after its checkout.
+ * Without this the session would go on in the user's own working copy.
+ */
+function unsavedCheckout(sessionPath: string, storage: string) {
+  const folder = basename(dirname(sessionPath));
+  const name = existsSync(storage)
+    ? readdirSync(storage).find((entry) => folder.includes(`-${entry}-checkout`))
+    : undefined;
+  return name ? workspaceForPath(join(storage, name, "checkout"), storage) : undefined;
+}
+
+/** Requests that put the agent to work on the files of its workspace. */
+const STARTS_WORK = ["session.prompt", "session.task.retryReview"];
+
+const workspaceKey = (session: SessionSummary): string =>
+  canonicalSessionPath(session.workspacePath ?? session.projectPath);
+
 export class WorkerSupervisor {
-  readonly #workers = new Map<string, Worker>();
   /**
-   * Workers whose close was requested but whose process has not yet exited.
-   * They still hold the session file open — the single-writer guard and
-   * openSessionPaths must keep seeing them, or close-then-immediately-reopen
-   * puts two writers on one .jsonl.
+   * Every worker process there is, whatever state its session is in. One that is
+   * closing still holds the session file open: the single-writer guard and
+   * openSessionPaths must keep seeing it, or close-then-immediately-reopen puts
+   * two writers on one .jsonl.
    */
-  readonly #closing = new Map<string, Worker>();
+  readonly #processes = new Set<Worker>();
+  #stopping = false;
+  readonly #workers = new Map<string, Worker>();
   /** Summaries of sessions whose worker exited, kept for diagnostics/restart. */
   readonly #closed = new Map<string, SessionSummary>();
   readonly #emit: (e: ProductEvent) => void;
   readonly #agentDir: string;
   readonly #env: WorkerSpawnEnv;
   readonly #testMode: boolean;
-  readonly #workspaceLocks = new Set<string>();
+  /** Session files that are being opened: canonical path to path. */
+  readonly #opening = new Map<string, string>();
+  /** Workspaces being shipped or integrated, and when that is over. */
+  readonly #workspaceLocks = new Map<string, Promise<void>>();
   readonly #workspaceRequests = new Map<string, number>();
 
   constructor(opts: {
@@ -283,41 +323,60 @@ export class WorkerSupervisor {
   }
 
   async create(config: SessionLaunchConfig): Promise<SessionSummary> {
+    const path = config.resumeSessionPath;
+    if (!path) return this.#start(config);
+
+    // Single-writer guarantee: OMP session .jsonl files have NO file lock, and
+    // two writers silently lose data. Refuse to open one twice, and let a
+    // worker that is on its way out finish first: it holds the file until its
+    // process actually exits.
+    const key = canonicalSessionPath(path);
+    const writers = [...this.#processes].filter((worker) => {
+      const held = worker.summary.ompSessionPath;
+      return held !== undefined && canonicalSessionPath(held) === key;
+    });
+    if (this.#opening.has(key) || writers.some((w) => !w.leaving)) {
+      throw Object.assign(new Error("That session is already open in The Orchestrator."), {
+        kind: "session-corruption",
+      });
+    }
+    this.#opening.set(key, path);
+    try {
+      await Promise.all(writers.map((w) => w.gone));
+      return await this.#start(config);
+    } finally {
+      this.#opening.delete(key);
+    }
+  }
+
+  async #start(config: SessionLaunchConfig): Promise<SessionSummary> {
     let projectPath = config.projectPath;
-    this.#assertUnlocked(projectPath);
+    await this.#unlocked(projectPath);
     if (!existsSync(projectPath) || !statSync(projectPath).isDirectory()) {
       throw Object.assign(new Error(`Project folder not found: ${projectPath}`), {
         kind: "filesystem-permission",
       });
     }
 
-    // Single-writer guarantee: OMP session .jsonl files have NO file lock, and
-    // two writers silently lose data. Refuse to open one twice — including
-    // while a just-closed worker is still draining (it holds the file until
-    // its process actually exits).
-    if (config.resumeSessionPath) this.#assertSessionAvailable(config.resumeSessionPath);
-
     const sessionId = randomUUID();
-    const workspace = config.resumeSessionPath
-      ? await workspaceForSession(
-          config.resumeSessionPath,
-          projectPath,
-          join(appSupportDir(), "worktrees"),
-        )
-      : await createWorkspace(
-          projectPath,
-          config.workspaceMode ?? "shared",
-          join(appSupportDir(), "worktrees"),
-        );
+    const storage = join(appSupportDir(), "worktrees");
+    // OMP names the file of a new session at once and writes it with the first
+    // request. A session nobody had asked anything has none to go back to.
+    const wanted = config.resumeSessionPath;
+    const saved = wanted && existsSync(wanted) ? wanted : undefined;
+    const workspace = saved
+      ? await workspaceForSession(saved, projectPath, storage)
+      : ((wanted ? unsavedCheckout(wanted, storage) : undefined) ??
+        (await createWorkspace(projectPath, config.workspaceMode ?? "shared", storage)));
     projectPath = workspace.projectPath;
-    this.#assertUnlocked(workspace.workspacePath);
+    await this.#unlocked(workspace.workspacePath);
     if (!existsSync(workspace.workspacePath)) {
       throw new Error(
         `The retained workspace is missing: ${workspace.workspacePath}. Restore it before resuming; no replacement checkout was created.`,
       );
     }
-    // Workspace resolution yielded: recheck before registering the new writer.
-    if (config.resumeSessionPath) this.#assertSessionAvailable(config.resumeSessionPath);
+    // Shutdown ends the workers it can see. One started now would outlive it.
+    if (this.#stopping) throw new Error("The engine is shutting down.");
     const summary: SessionSummary = {
       sessionId,
       projectId: projectIdFor(projectPath),
@@ -325,8 +384,8 @@ export class WorkerSupervisor {
       workspacePath: workspace.workspacePath,
       workspaceMode: workspace.workspaceMode,
       workspaceBranch: workspace.workspaceBranch,
-      ompSessionPath: config.resumeSessionPath,
-      title: config.title?.trim() || "New session",
+      ompSessionPath: saved,
+      title: config.title?.trim() || UNTITLED,
       runState: "starting",
       model: config.model,
       thinkingLevel: config.thinkingLevel,
@@ -344,11 +403,12 @@ export class WorkerSupervisor {
       // Only a launch config that actually carried a title counts as
       // user-titled — the "New session" placeholder must not suppress
       // auto-titling from the first prompt.
-      userTitled: Boolean(config.title?.trim()),
+      userTitled: summary.title !== UNTITLED,
       model: config.model,
       thinkingLevel: config.thinkingLevel,
       advisors: config.advisors ?? [],
-      resumeSessionPath: config.resumeSessionPath,
+      resumeSessionPath: saved,
+      unsaved: wanted !== undefined && !saved,
       approvalMode: config.approvalMode,
       fastMode: config.fastMode,
       slowMode: config.slowMode,
@@ -436,8 +496,12 @@ export class WorkerSupervisor {
         }
         this.#emit(e);
       },
-      (code) => this.#onWorkerExit(sessionId, code),
+      (code) => {
+        this.#processes.delete(worker);
+        this.#onWorkerExit(sessionId, code);
+      },
     );
+    this.#processes.add(worker);
     this.#workers.set(sessionId, worker);
 
     // Wait for the worker's ready handshake so failures surface at create time.
@@ -447,6 +511,7 @@ export class WorkerSupervisor {
     }
     if (worker.exited) {
       this.#workers.delete(sessionId);
+      if (this.#stopping) throw new Error("The engine is shutting down.");
       throw this.#createFailure(worker);
     }
     if (!worker.ready) {
@@ -548,6 +613,11 @@ export class WorkerSupervisor {
     return [...this.#workers.values()].map((w) => w.summary);
   }
 
+  /** What is known of a session, also after its worker has stopped. */
+  summary(sessionId: string): SessionSummary | undefined {
+    return this.#workers.get(sessionId)?.summary ?? this.#closed.get(sessionId);
+  }
+
   /** Live worker process stats for diagnostics. Cheap ping per worker. */
   async workerStats(): Promise<
     Array<{
@@ -587,54 +657,22 @@ export class WorkerSupervisor {
     return rows;
   }
 
+  /** Session files with a writer, one that is only just starting or closing included. */
   openSessionPaths(): Set<string> {
-    // Closing workers still hold their file open; listing them as open keeps
-    // the sidebar from offering a resume that the single-writer guard (and
-    // the file itself) cannot yet honour.
-    return new Set(
-      [...this.#workers.values(), ...this.#closing.values()]
-        .map((w) => w.summary.ompSessionPath)
-        .filter(Boolean) as string[],
-    );
+    const held = [...this.#processes].map((w) => w.summary.ompSessionPath);
+    return new Set([...held, ...this.#opening.values()].filter((path) => path !== undefined));
   }
 
   activeCount(): number {
     return [...this.#workers.values()].filter((w) => isActiveRunState(w.summary.runState)).length;
   }
 
-  #assertSessionAvailable(path: string): void {
-    const wanted = canonicalSessionPath(path);
-    for (const worker of [...this.#workers.values(), ...this.#closing.values()]) {
-      const held = worker.summary.ompSessionPath;
-      if (held && canonicalSessionPath(held) === wanted) {
-        throw Object.assign(
-          new Error(
-            this.#closing.has(worker.sessionId)
-              ? "That session is still closing — try again in a moment."
-              : "That session is already open in The Orchestrator.",
-          ),
-          { kind: "session-corruption" },
-        );
-      }
-    }
-  }
-
   /** Route a session-scoped request to its worker. */
   async route<T = unknown>(sessionId: string, type: string, payload: unknown): Promise<T> {
     const worker = this.get(sessionId);
-    // Stopping something has to work also while the workspace is being shipped.
-    if (
-      [
-        "worker.ping",
-        "usage.session",
-        "session.evidence.refresh",
-        "session.abort",
-        "session.job.cancel",
-      ].includes(type)
-    ) {
-      return worker.request<T>(type, payload);
-    }
-    const key = canonicalSessionPath(worker.summary.workspacePath ?? worker.summary.projectPath);
+    // Everything else leaves the files alone, so it goes on during a push.
+    if (!STARTS_WORK.includes(type)) return worker.request<T>(type, payload);
+    const key = workspaceKey(worker.summary);
     this.#assertUnlocked(key);
     this.#workspaceRequests.set(key, (this.#workspaceRequests.get(key) ?? 0) + 1);
     try {
@@ -644,6 +682,16 @@ export class WorkerSupervisor {
       if (remaining) this.#workspaceRequests.set(key, remaining);
       else this.#workspaceRequests.delete(key);
     }
+  }
+
+  /** Wait until the session's workspace is not being shipped or integrated. */
+  workspaceFree(sessionId: string): Promise<void> {
+    return this.#unlocked(workspaceKey(this.get(sessionId).summary));
+  }
+
+  async #unlocked(path: string): Promise<void> {
+    const key = canonicalSessionPath(path);
+    while (this.#workspaceLocks.has(key)) await this.#workspaceLocks.get(key);
   }
 
   #assertUnlocked(path: string): void {
@@ -656,18 +704,19 @@ export class WorkerSupervisor {
 
   async withWorkspaceStopped<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
     const keys = [...new Set(paths.map(canonicalSessionPath))];
+    const workersHere = () =>
+      [...this.#processes].filter((w) => keys.includes(workspaceKey(w.summary)));
+    // A session closed a moment ago is no reason to refuse. It may still write.
+    await Promise.all(workersHere().map((w) => (w.leaving ? w.gone : undefined)));
     for (const key of keys) {
       this.#assertUnlocked(key);
       if (this.#workspaceRequests.has(key))
         throw new Error("Wait for outstanding workspace requests before shipping or integrating.");
     }
-    for (const worker of [...this.#workers.values(), ...this.#closing.values()]) {
-      const summary = worker.summary;
-      if (!keys.includes(canonicalSessionPath(summary.workspacePath ?? summary.projectPath)))
-        continue;
+    for (const worker of workersHere()) {
       if (
-        this.#closing.has(worker.sessionId) ||
-        isActiveRunState(summary.runState) ||
+        worker.leaving ||
+        isActiveRunState(worker.summary.runState) ||
         worker.unfinishedTasks.size > 0
       ) {
         throw new Error(
@@ -675,12 +724,23 @@ export class WorkerSupervisor {
         );
       }
     }
-    for (const key of keys) this.#workspaceLocks.add(key);
+    const over = Promise.withResolvers<void>();
+    for (const key of keys) this.#workspaceLocks.set(key, over.promise);
     try {
       return await operation();
     } finally {
       for (const key of keys) this.#workspaceLocks.delete(key);
+      over.resolve();
     }
+  }
+
+  /**
+   * The session is about to be closed, so opening its file again waits for that
+   * instead of failing because it is still open.
+   */
+  noteClosing(sessionId: string): void {
+    const w = this.#workers.get(sessionId);
+    if (w) w.closing = true;
   }
 
   /**
@@ -690,24 +750,30 @@ export class WorkerSupervisor {
    */
   async close(sessionId: string): Promise<void> {
     const w = this.#workers.get(sessionId);
-    if (!w) return;
-    this.#workers.delete(sessionId);
-    // Registered as closing BEFORE shutdown starts: until the process exits it
-    // is still a live writer on its session file, and the guards must see it.
-    this.#closing.set(sessionId, w);
-    this.#noteClosed(sessionId, w.summary);
-    try {
-      await w.shutdown();
-    } finally {
-      this.#closing.delete(sessionId);
+    if (!w) {
+      // Closed before, or asleep. Its process may still be on its way out.
+      await [...this.#processes].find((process) => process.sessionId === sessionId)?.gone;
+      return;
     }
+    this.#workers.delete(sessionId);
+    w.closing = true;
+    this.#noteClosed(sessionId, w.summary);
+    await w.shutdown();
   }
 
-  /** Parallel shutdown; no worker may be orphaned past the kill deadline. */
+  /**
+   * Parallel shutdown; no worker may be orphaned past the kill deadline, one
+   * that is still starting or already closing included.
+   */
   async shutdown(): Promise<void> {
-    const all = [...this.#workers.values()];
+    this.#stopping = true;
     this.#workers.clear();
-    await Promise.allSettled(all.map((w) => w.shutdown()));
+    await Promise.allSettled([...this.#processes].map((w) => w.shutdown()));
+  }
+
+  /** End what a shutdown that is under way has not ended yet, without asking. */
+  killWorkers(): void {
+    for (const w of this.#processes) void w.kill();
   }
 
   /** Track the persisted path a worker reports, for single-writer enforcement. */

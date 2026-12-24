@@ -46,6 +46,7 @@ import {
 import {
   type AdvisorConfig,
   type ApprovalMode,
+  CALLED_OFF,
   encodeFrame,
   FrameDecoder,
   PROTOCOL_VERSION,
@@ -92,6 +93,14 @@ import { promptSkill, typedSkillPrompt, withTypedSkillPrompts } from "./skill-pr
 import { listSlashCommands } from "./slash-commands";
 import type { TestProvider } from "./supervisor";
 import { ToolRows } from "./tool-rows";
+import {
+  isExtensionCommand,
+  SentTexts,
+  TYPED_ENTRY_TYPE,
+  type TypedNote,
+  typedNotes,
+  withTypedCommands,
+} from "./typed-text";
 
 // ---------------------------------------------------------------------------
 // Worker boot contract
@@ -109,6 +118,8 @@ interface WorkerBoot {
   thinkingLevel?: string;
   advisors: AdvisorConfig[];
   resumeSessionPath?: string;
+  /** True when a session was to be reopened that has no file to read. */
+  unsaved?: boolean;
   approvalMode?: ApprovalMode;
   fastMode?: boolean;
   /** Start with slow mode (flex / low-priority tier) on. */
@@ -197,6 +208,12 @@ let turnCounter = 0;
 let currentTurnId: string | undefined;
 let finalizer: TaskFinalizer | undefined;
 let ownedRun = false;
+/** Requests that wait for a stopped run to wind up. */
+const onRunEnd: Array<() => void> = [];
+function runEnded(): void {
+  ownedRun = false;
+  for (const go of onRunEnd.splice(0)) go();
+}
 let stopped = false;
 let cancelReview: (() => void) | undefined;
 const promptQueue: Array<{
@@ -1338,6 +1355,38 @@ function emitTyped(text: string): void {
   });
 }
 
+const sentTexts = new SentTexts();
+/**
+ * Give OMP a message. Of a skill or an own command it reports something other
+ * than what the user typed, or nothing.
+ */
+function sendToAgent(
+  text: string,
+  images: (typeof promptQueue)[number]["images"],
+  options?: Parameters<typeof session.prompt>[1],
+): Promise<boolean> {
+  const asSkill = promptSkill(session, text, images);
+  if (asSkill) return asSkill;
+  if (isExtensionCommand(session, text)) emitTyped(text);
+  else sentTexts.add(text);
+  return session.prompt(text, { ...options, images: images.length ? images : undefined });
+}
+
+/** Commands on screen whose message OMP has yet to store, by that message. */
+const unnoted = new Map<unknown, string>();
+
+/** Note in the session what was typed, for whoever opens it later. */
+function noteTyped(): void {
+  if (!unnoted.size) return;
+  for (const entry of sessionManager.getEntries()) {
+    const text = entry.type === "message" ? unnoted.get(entry.message) : undefined;
+    if (text === undefined || entry.type !== "message") continue;
+    unnoted.delete(entry.message);
+    const note: TypedNote = { entryId: entry.id, text };
+    sessionManager.appendCustomEntry(TYPED_ENTRY_TYPE, note);
+  }
+}
+
 // --- streaming coalescing -------------------------------------------------
 const textBuf = new Map<string, string>();
 const thinkBuf = new Map<string, string>();
@@ -1761,9 +1810,17 @@ session.subscribe((ev: any) => {
       return;
     }
   }
+  noteTyped();
   for (const o of mapper.map(ev)) {
     if (o.type === "session.model") continue; // announceModel reads the live session
     if (o.type === "session.state" && waitingForUser()) continue; // reportActivity keeps it
+    if (o.type === "user.message") {
+      const typed = sentTexts.take(o.text);
+      if (typed !== undefined) {
+        o.text = typed;
+        unnoted.set((ev as { message: unknown }).message, typed);
+      }
+    }
     toolRows.observe(o);
     if (
       o.type === "tool.start" &&
@@ -1881,13 +1938,14 @@ function maybeHibernate(): void {
     pendingUi.size === 0 &&
     !advisorReviewInFlight;
   if (!parked || Date.now() - lastActivityMs < IDLE_HIBERNATE_MS) return;
-  // Never hibernate a session that has nothing on disk to resume from.
-  const sessionFile = (session as any).sessionFile ?? (sessionManager as any).getSessionFile?.();
-  if (!sessionFile) return;
+  // Never hibernate a session that has nothing on disk to resume from. OMP
+  // names the file at once, but writes it with the first request.
+  const sessionFile = sessionManager.getSessionFile();
+  if (!sessionFile || !sessionManager.isSessionOnDisk()) return;
   emit({
     type: "session.hibernated",
     sessionId: boot.sessionId,
-    ompSessionPath: String(sessionFile),
+    ompSessionPath: sessionFile,
   });
   void disposeAndExit();
 }
@@ -2067,7 +2125,10 @@ emitModelModes();
 if (boot.resumeSessionPath) {
   try {
     const entries = (sessionManager as any).getBranch?.() ?? [];
-    for (const ev of replayEventsFromEntries(boot.sessionId, withTypedSkillPrompts(entries)))
+    for (const ev of replayEventsFromEntries(
+      boot.sessionId,
+      withTypedSkillPrompts(withTypedCommands(entries)),
+    ))
       history.push(ev);
     restoreTasks(entries);
   } catch (e) {
@@ -2090,6 +2151,16 @@ if (modelNotice) {
     level: "warning",
     message: modelNotice,
     source: "model",
+  });
+}
+
+if (boot.unsaved) {
+  emit({
+    type: "session.notice",
+    sessionId: boot.sessionId,
+    level: "info",
+    message: "There is no saved conversation for this session, so it starts empty.",
+    source: "session",
   });
 }
 
@@ -2151,6 +2222,9 @@ function failRequest(error: unknown): void {
   finalizer!.fail(failure.message);
   emit({ type: "session.failed", sessionId: boot.sessionId, error: failure });
 }
+
+/** How often Stop was pressed, for a request that is still being prepared. */
+let stops = 0;
 
 /** `/compact` or `/reload` at work. Requests sent meanwhile start after it. */
 let exclusiveCommand: Promise<void> | undefined;
@@ -2231,6 +2305,19 @@ function startCommand(command: BuiltinCommand): ReturnType<typeof runCommand> {
   return run;
 }
 
+/**
+ * OMP writes a new session's file with the first reply. Asked to, it does so
+ * now, and an app that ends during that reply does not lose the request.
+ */
+async function saveSession(): Promise<void> {
+  try {
+    await sessionManager.ensureOnDisk();
+  } catch (e) {
+    // OMP tries again with the reply, and says so if that fails as well.
+    err(`session could not be saved before the request: ${String(e)}`);
+  }
+}
+
 /** Queue a user request and start on it unless one is running. */
 function startRequest(text: string, images: (typeof promptQueue)[number]["images"]): boolean {
   const busy = ownedRun || session.isStreaming;
@@ -2258,6 +2345,7 @@ async function runQueuedPrompts(): Promise<void> {
       let outcome: Extract<RunState, "completed" | "interrupted" | "error"> = "completed";
       try {
         startReviewRound(prompt.requestId, 0);
+        await saveSession();
         if (stopped) break;
         await session.sendCustomMessage(
           {
@@ -2272,13 +2360,9 @@ async function runQueuedPrompts(): Promise<void> {
         if (stopped) break;
         const before = session.getLastAssistantMessage();
         const runs = agentRuns;
-        const forwarded = await (promptSkill(session, prompt.text, prompt.images) ??
-          session.prompt(prompt.text, {
-            images: prompt.images.length ? prompt.images : undefined,
-            // Otherwise a prompt OMP refuses to send, e.g. over a spending cap,
-            // counts as sent.
-            throwOnDrop: true,
-          }));
+        // Otherwise a prompt OMP refuses to send, e.g. over a spending cap,
+        // counts as sent.
+        const forwarded = await sendToAgent(prompt.text, prompt.images, { throwOnDrop: true });
         // A command may have asked the agent something without waiting for it.
         while (extensionSends.size) await Promise.allSettled(extensionSends);
         await session.waitForIdle();
@@ -2299,11 +2383,14 @@ async function runQueuedPrompts(): Promise<void> {
           durationMs: Date.now() - startedAt,
         });
         currentTurnId = undefined;
+        sentTexts.clear();
+        noteTyped();
+        unnoted.clear();
         checkPersisted();
       }
     }
   } finally {
-    ownedRun = false;
+    runEnded();
   }
 }
 
@@ -2333,6 +2420,7 @@ async function handle(req: any): Promise<unknown> {
       // Attachments: images become real ImageContent the model can see
       // (loadImageInput handles resize/size caps/format quirks); other files
       // are referenced by path so the agent reads them with its own tools.
+      const stopsBefore = stops;
       let promptText = String(req.payload.text);
       const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
       for (const a of atts) {
@@ -2359,32 +2447,25 @@ async function handle(req: any): Promise<unknown> {
         }
       }
 
+      // Stop answers before the run it ended has wound up. This one starts after it.
+      while (stopped && ownedRun) await new Promise<void>((done) => onRunEnd.push(done));
+      if (stops !== stopsBefore) throw new Error(CALLED_OFF.prompt);
       const nowBusy = ownedRun || Boolean(s.isStreaming);
       if (nowBusy && req.payload.whenBusy === "reject") throw new Error("Session is busy");
       // During /compact the request that waits for it has not begun, so there
       // is nothing to steer yet.
       if (nowBusy && req.payload.whenBusy !== "queue" && !exclusiveCommand) {
-        if (stopped)
-          throw new Error(
-            "The stopped run is still settling. Start a new request after it settles.",
-          );
         finalizer!.steer(promptText);
         session.setAdvisorEnabled(false);
-        const steered =
-          promptSkill(session, promptText, images) ??
-          session.prompt(promptText, {
-            streamingBehavior: "steer",
-            images: images.length ? images : undefined,
-          });
-        void steered.catch(failRequest);
+        void sendToAgent(promptText, images, { streamingBehavior: "steer" }).catch(failRequest);
         return { accepted: true, mode: "steered" };
       }
-      if (stopped && nowBusy) throw new Error("The stopped run is still settling.");
       return { accepted: true, mode: startRequest(promptText, images) ? "started" : "queued" };
     }
 
     case "session.abort": {
       requireCap("abort", "aborting a running turn");
+      stops += 1;
       stopped = true;
       promptQueue.length = 0;
       finalizer!.stop();
@@ -2426,7 +2507,7 @@ async function handle(req: any): Promise<unknown> {
           })
           .then((settled) => {
             const outcome = stopped ? "interrupted" : settled;
-            ownedRun = false;
+            runEnded();
             currentTurnId = undefined;
             setRunState(outcome);
             emit({ type: "session.finished", sessionId: boot.sessionId, runState: outcome });
@@ -2434,7 +2515,7 @@ async function handle(req: any): Promise<unknown> {
               void runQueuedPrompts().catch((error) => settleCrash("request queue", error));
           });
       } catch (error) {
-        ownedRun = false;
+        runEnded();
         throw error;
       }
       return { accepted: true };
@@ -2468,12 +2549,10 @@ async function handle(req: any): Promise<unknown> {
     }
 
     case "session.rewindPoints": {
-      const points = (s.getUserMessagesForBranching?.() ?? []) as Array<{
-        entryId: string;
-        text: string;
-      }>;
+      const notes = typedNotes(sessionManager.getEntries());
+      const points = session.getUserMessagesForBranching();
       return {
-        points: points.map((p) => ({ entryId: String(p.entryId), text: String(p.text ?? "") })),
+        points: points.map((p) => ({ ...p, text: notes.get(p.entryId) ?? p.text })),
       };
     }
 
@@ -2484,7 +2563,9 @@ async function handle(req: any): Promise<unknown> {
       // navigateTree stays in the SAME session file and hands the target
       // message's text back for editing. Conversation-only: files on disk
       // keep whatever state the agent left them in.
-      const res = await session.navigateTree(String(req.payload.entryId), { summarize: false });
+      const entryId = String(req.payload.entryId);
+      const typedText = typedNotes(sessionManager.getEntries()).get(entryId);
+      const res = await session.navigateTree(entryId, { summarize: false });
       if (res.cancelled) return { cancelled: true };
       // The replay buffer describes a conversation that no longer exists —
       // rebuild it from the now-current branch so the host can rehydrate.
@@ -2493,7 +2574,10 @@ async function handle(req: any): Promise<unknown> {
       latestUpdate.clear();
       try {
         const entries = (sessionManager as any).getBranch?.() ?? [];
-        for (const ev of replayEventsFromEntries(boot.sessionId, withTypedSkillPrompts(entries)))
+        for (const ev of replayEventsFromEntries(
+          boot.sessionId,
+          withTypedSkillPrompts(withTypedCommands(entries)),
+        ))
           history.push(ev);
         restoreTasks(entries);
       } catch (e) {
@@ -2512,7 +2596,7 @@ async function handle(req: any): Promise<unknown> {
       }
       return {
         cancelled: false,
-        editorText: res.editorText || undefined,
+        editorText: typedText ?? (res.editorText || undefined),
         attachments: attachments.length ? attachments : undefined,
       };
     }

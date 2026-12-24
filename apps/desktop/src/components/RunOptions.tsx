@@ -87,7 +87,7 @@ export function RunOptions({
               on={fast}
               onChange={(v) => void toggleOption("session.setFastMode", id, v)}
             >
-              Priority service from OpenAI or Anthropic. Uses your plan or credit much faster.
+              Priority service from the provider. Uses your plan or credit much faster.
               {view.fastMayUseApiKey && (
                 <span className="option-caution">
                   {" "}

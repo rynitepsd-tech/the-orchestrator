@@ -83,17 +83,19 @@ export function JobsDock({
           {jobs.map((job) => (
             <li key={job.id} className="job-row">
               {job.kind === "task" ? <BotIcon size={14} /> : <TerminalIcon size={14} />}
-              <span
-                className={`job-label truncate selectable${job.kind === "command" ? " mono" : ""}`}
-                title={job.label}
-              >
-                {job.label}
-              </span>
-              {job.holdsRun && (
-                <span className="hint" title="The agent waits for this before it finishes.">
-                  Agent is waiting
+              <span className="job-text">
+                <span
+                  className={`job-label truncate selectable${job.kind === "command" ? " mono" : ""}`}
+                  title={job.label}
+                >
+                  {job.label}
                 </span>
-              )}
+                {job.holdsRun && (
+                  <span className="hint" title="The agent waits for this before it finishes.">
+                    Agent is waiting
+                  </span>
+                )}
+              </span>
               <span className="hint num">{elapsed(job.startedAt, now)}</span>
               <button
                 type="button"

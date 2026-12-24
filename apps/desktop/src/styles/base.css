@@ -131,6 +131,7 @@ pre {
 /* Containers focused by script, not by the user. */
 .popover:focus-visible,
 .modal:focus-visible,
+.dock-request:focus-visible,
 .select-list:focus-visible {
   outline: none;
 }

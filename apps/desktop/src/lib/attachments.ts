@@ -14,6 +14,13 @@ export interface Attachment {
   path: string;
 }
 
+/** A pasted or dropped file on its way to disk. */
+export interface Upload {
+  kind: "image" | "file";
+  name: string;
+  stored: Promise<Attachment>;
+}
+
 const IMAGE_EXT_RX = /\.(png|jpe?g|gif|webp)$/i;
 
 export function attachmentKind(name: string): "image" | "file" {
@@ -31,8 +38,14 @@ export async function pickFileAttachments(): Promise<Attachment[]> {
   });
 }
 
-/** Persist a pasted/dropped blob through the engine; returns an attachment. */
-export async function storeBlob(file: File): Promise<Attachment> {
+/** Persist a pasted/dropped blob through the engine. */
+export function storeBlob(file: File): Upload {
+  const name = file.name || (file.type.startsWith("image/") ? "pasted-image.png" : "attachment");
+  const kind = file.type.startsWith("image/") ? "image" : attachmentKind(name);
+  return { kind, name, stored: store(file, name).then((path) => ({ kind, name, path })) };
+}
+
+async function store(file: File, name: string): Promise<string> {
   const buf = await file.arrayBuffer();
   let bin = "";
   const bytes = new Uint8Array(buf);
@@ -40,11 +53,5 @@ export async function storeBlob(file: File): Promise<Attachment> {
   for (let i = 0; i < bytes.length; i += CHUNK) {
     bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   }
-  const name = file.name || (file.type.startsWith("image/") ? "pasted-image.png" : "attachment");
-  const res = await engine.request("attachments.store", { name, base64: btoa(bin) });
-  return {
-    kind: file.type.startsWith("image/") ? "image" : attachmentKind(name),
-    name,
-    path: res.path,
-  };
+  return (await engine.request("attachments.store", { name, base64: btoa(bin) })).path;
 }

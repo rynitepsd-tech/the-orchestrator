@@ -11,9 +11,9 @@
 - **Start from a prompt.** The home screen is now a composer. Pick the folder, preset and
   workspace right under it, type, and go. The full new-session form is still there under More
   options.
-- **The composer holds every control for the session**: model, effort, approval, preset, reviewers
-  and run options, with a searchable model picker that groups by provider and keeps your
-  favourites on top.
+- **The composer holds the main controls for the session**: model, effort, approval, preset and
+  run options, with a searchable model picker that groups by provider and keeps your favourites on
+  top.
 - **The transcript reads as a conversation.** Consecutive tool calls fold into one line such as
   "Ran 3 commands, edited store.ts", finished work collapses to "Worked for 3m", and the answer
   comes first with its changed files and recorded runs beneath it. One line at the end shows what
@@ -25,9 +25,9 @@
 **OMP 19.8.14**
 
 - **Updated the embedded OMP from 19.0.1 to 19.8.14.** New models include Claude Opus 5.6 (OMP's
-  new Anthropic default), Claude Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Astra and Sol, Gemini 4 Neon,
-  Gemini Helium, K3.2 Flash, GLM-5.4, MiniMax-M4 and Muse Glimmer 1.5. New providers include
-  Google AI Ultra, Kimi Code Global, Sarvam, Verda and NeuralWatt.
+  new Anthropic default), Claude Sonnet 5.6, GPT-6.3 Astra, Gemini Helium, K3.2 Flash, GLM-5.4,
+  MiniMax-M4 and Muse Glimmer 1.5. GPT-6.2 Astra and Sol and Gemini 4 Neon now come from more
+  providers. New providers include Google AI Ultra, Kimi Code Global, Sarvam, Verda and Neuralwatt.
 - **Background commands have their own strip.** A dev server or a long test run the agent left
   going is listed above the composer with how long it has been running and a Stop button. A dev
   server no longer keeps a finished task open.
@@ -47,12 +47,20 @@
 - **A provider error ends the turn as failed, with the reason.** It used to look finished.
 - **Your own `tools.approval` rules hold in every mode.** A tool you set to ask now asks under Full
   access too, and Auto edits asks before it deletes or renames a file.
-- **Compact no longer interrupts a running turn.** From the menu it used to stop the turn and the
-  command it was waiting for, even with nothing to compact.
-- **Waiting for background work has no time limit.** A build or subagent that ran for more than ten
-  minutes after the agent paused ended the task as blocked. Stop stays available while it waits.
+- **Compact no longer interrupts a running turn.** From the menu it used to break into the turn and
+  end the command it was waiting for, even with nothing to compact.
+- **Waiting for a build or subagent that is still running has no time limit.** One that ran for
+  more than ten minutes after the agent paused ended the task as blocked. Stop stays available
+  while the task waits.
+- **One slow request no longer holds up the rest.** Stop, approvals and sign-in used to wait in
+  every session while another one was starting or pushing.
+- **A sleeping session does what you ask of it.** Renaming, rewinding, switching its model or
+  preset and changing its reviewers wake it first. They used to fail, sometimes without a word.
+- **Your own slash commands show as you typed them**, not as the text of the file behind them.
 - **Nothing you typed gets lost.** Text and attachments stay when a session fails to start or a
-  message fails to send, and when you open Settings, switch pages or wake a sleeping session.
+  message fails to send, and when you open Settings, switch pages or wake a sleeping session. A
+  half-typed answer to a question stays too. Messages the agent had not seen when you pressed Stop
+  go back into the message box.
 - **Restarting the engine leaves finished sessions as they were.** They sleep until your next
   message instead of being marked as interrupted. Stopping a turn no longer restarts its session,
   so a dev server it left running stays up.

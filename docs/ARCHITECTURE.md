@@ -99,7 +99,27 @@ Per-session isolation guarantees, all covered by `packages/engine/test/concurren
 Code isolation is separate from process isolation. New Git sessions default to managed worktrees
 under Application Support, while the sidebar retains the logical project identity. Shared mode
 and forked sessions can still share files. Shipping and integration lock all involved checkouts
-against routed work, including queued requests, and preserve unrelated staged paths.
+against work, including queued requests, and preserve unrelated staged paths. A message to a
+session in such a checkout, or a new session there, waits until that is over.
+
+### Requests run side by side
+
+The engine starts each request as it is read and answers it when it is done, so the answers can
+come in another order. A sign-in or a starting session can take minutes, and the answer to its
+question, an approval and Stop must not wait behind it. What has to keep an order gets it where it
+is handled:
+
+- **One lane per session** (`request-lanes.ts`) for what changes it: messages, model, modes, title,
+  approval mode, advisors, rewind, review retry, compaction. The UI switches the model and sends a
+  message without waiting in between. Compaction holds the lane only until it is sent.
+- **Stop and close** wait at most half a second for what is ahead of them. What they overtake is
+  not sent any more, and its request fails.
+- **Answers, stopping a job, and reads** never wait.
+- **A session file** is opened once at a time. Opening one whose worker is closing waits for that
+  process to end.
+- Saved decisions, moving session files and refreshing the model catalogue run one at a time.
+- **Shutdown** refuses new workers, ends those that are starting or closing too, gives requests that
+  write files 5 s to finish, and answers last. A signal while it is under way kills what still hangs.
 
 ## Protocol
 

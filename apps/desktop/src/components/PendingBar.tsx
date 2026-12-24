@@ -7,7 +7,7 @@
  */
 
 import type { JSX, ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { engine } from "../engine-client";
 import { composing } from "../lib/keys";
 import { answerInteraction } from "../lib/respond";
@@ -23,6 +23,9 @@ function reveal(id: string): void {
   // the card scrolled past it (a plain DOM lookup silently no-ops there).
   window.dispatchEvent(new CustomEvent("orchestrator:reveal", { detail: { itemId: id } }));
 }
+
+const composerField = () =>
+  document.querySelector<HTMLTextAreaElement>(".main-page .composer-input");
 
 export function PendingBar({ view }: { view: SessionView }): JSX.Element | null {
   const pending = view.transcript.filter(
@@ -59,27 +62,49 @@ function Dock({
   children?: ReactNode;
   actions: ReactNode;
 }): JSX.Element {
+  const ref = useRef<HTMLElement>(null);
+  /** Whether the focus was in here when the request was settled. */
+  const held = useRef(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    return () => {
+      held.current = Boolean(el?.contains(document.activeElement));
+    };
+  }, []);
+  useEffect(
+    () => () => {
+      if (!held.current || document.activeElement !== document.body) return;
+      // A question that follows takes the focus itself.
+      if (!document.querySelector(".dock-request .input"))
+        composerField()?.focus({ preventScroll: true });
+    },
+    [],
+  );
   return (
     <section
+      ref={ref}
       className="dock dock-request"
       aria-label={title}
+      // WebKit does not focus a clicked button. This keeps the focus in here.
+      tabIndex={-1}
       // The next request takes this one's place: the second half of a double
       // click must not answer it.
       onClickCapture={(e) => {
         if (e.detail > 1) e.stopPropagation();
       }}
     >
-      <div className="dock-head" role="alert">
-        {warn ? <AlertIcon size={15} /> : <ShieldAskIcon size={15} />}
-        <span className="dock-title">{title}</span>
-        {source && <span className="chip">{source}</span>}
-        <span className="spacer" />
-        {queue && <span className="hint">{queue}</span>}
-        <button type="button" className="btn small btn-ghost" onClick={() => reveal(id)}>
-          Show in transcript
-        </button>
+      <div className="dock-body">
+        <div className="dock-head" role="alert">
+          {warn ? <AlertIcon size={15} /> : <ShieldAskIcon size={15} />}
+          <span className="dock-title">{title}</span>
+          {source && <span className="chip">{source}</span>}
+          {queue && <span className="hint">{queue}</span>}
+          <button type="button" className="btn small btn-ghost" onClick={() => reveal(id)}>
+            Show in transcript
+          </button>
+        </div>
+        {children}
       </div>
-      {children}
       <div className="dock-actions">{actions}</div>
     </section>
   );
@@ -174,17 +199,26 @@ function InteractionDock({
 }): JSX.Element {
   const ui = item.ui;
   const [busy, setBusy] = useState(false);
-  const [text, setText] = useState(ui.kind === "editor" ? ui.initial : "");
+  // The store keeps it while another session or page is open.
+  const [text, setText] = useState(
+    () =>
+      useStore.getState().answerDrafts[item.requestId] ?? (ui.kind === "editor" ? ui.initial : ""),
+  );
+  const type = (value: string) => {
+    setText(value);
+    useStore.getState().setAnswerDraft(item.requestId, value);
+  };
 
   const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const shownAt = useRef(0);
   useEffect(() => {
     shownAt.current = Date.now();
+    // Only from where nothing is going on. Taken from a sentence, a menu or a
+    // button, the next key would land in the answer.
     const at = document.activeElement;
-    const typing =
-      (at instanceof HTMLTextAreaElement || at instanceof HTMLInputElement) && at.value !== "";
-    // Never out of a sentence: the rest of it would land in the answer.
-    if (!typing) field.current?.focus();
+    const composer = composerField();
+    const idle = at === document.body || (at === composer && composer?.value === "");
+    if (idle && !document.querySelector(".popover, .modal")) field.current?.focus();
   }, []);
 
   const respond = async (value: unknown, cancelled = false) => {
@@ -298,9 +332,11 @@ function InteractionDock({
               placeholder={ui.placeholder}
               aria-label={ui.title}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => type(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key !== "Enter" || composing(e) || e.repeat || busy) return;
+                // Some questions take an empty answer, but only from the button.
+                if (!text.trim()) return;
                 // An Enter this early was meant for what had the focus before.
                 if (Date.now() - shownAt.current > 300) void respond(text);
               }}
@@ -312,7 +348,7 @@ function InteractionDock({
               rows={8}
               aria-label={ui.title}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => type(e.target.value)}
             />
           )}
         </Dock>

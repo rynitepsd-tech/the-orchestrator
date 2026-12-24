@@ -12,7 +12,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { composing } from "../../lib/keys";
 
-export type PopoverAnchor = RefObject<HTMLElement | null> | { x: number; y: number };
+/** An element, or a point with the element it belongs to. */
+export type PopoverAnchor =
+  | RefObject<HTMLElement | null>
+  | { x: number; y: number; el?: HTMLElement };
 
 /** Open popovers, oldest first: a click inside a nested one is not "outside". */
 const stack: HTMLElement[] = [];
@@ -133,7 +136,8 @@ export function Popover({
       // WebKit does not focus a button that is clicked, so there may be no
       // opener to go back to; the anchor is what was clicked.
       const a = anchorRef.current;
-      const back = opener && opener !== document.body ? opener : "x" in a ? null : a.current;
+      const own = "x" in a ? a.el : a.current;
+      const back = opener && opener !== document.body ? opener : own;
       if (back?.isConnected) back.focus({ preventScroll: true });
     };
   }, [opener]);

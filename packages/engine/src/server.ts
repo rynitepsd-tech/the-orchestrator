@@ -22,11 +22,25 @@ import {
   isProtocolCompatible,
   PROTOCOL_VERSION,
   type ProductEvent,
+  type RequestType,
   redactValue,
 } from "@orchestrator/protocol";
 import { handleRequest } from "./handlers";
 import { logger } from "./logging";
 import { RuntimeManager } from "./runtime-manager";
+
+/** Requests that write files. Cut off half way, they would leave a mess behind. */
+const WRITES: ReadonlySet<RequestType> = new Set<RequestType>([
+  "project.ship",
+  "project.integrate",
+  "project.decisions.save",
+  "project.decisions.delete",
+  "sessions.create",
+  "sessions.relocate",
+  "session.fork",
+]);
+/** How long they may take to finish once the engine has been told to stop. */
+const WRITE_GRACE_MS = 5_000;
 
 export interface EngineServerOptions {
   agentDir?: string;
@@ -38,9 +52,10 @@ export class EngineServer {
   readonly #decoder = new FrameDecoder();
   readonly #opts: EngineServerOptions;
   manager!: RuntimeManager;
-  #shuttingDown = false;
+  readonly #writing = new Set<Promise<void>>();
+  #shutdown: Promise<void> | undefined;
 
-  /** Set by the entrypoint so a shutdown request can end the read loop. */
+  /** Set by the entrypoint. Called once a shutdown request has been answered. */
   onStopped: (() => void) | null = null;
 
   constructor(opts: EngineServerOptions) {
@@ -80,7 +95,11 @@ export class EngineServer {
     this.emitLifecycle({ type: "engine.ready", info: this.info() });
   }
 
-  /** Feed raw stdin text. Returns once every complete frame is handled. */
+  /**
+   * Feed raw stdin text. Requests start in the order they came and then run side
+   * by side; what has to keep its order beyond that is held to it where it is
+   * handled (see request-lanes.ts). Returns once every complete frame is answered.
+   */
   async ingest(chunk: string): Promise<void> {
     const { frames, errors } = this.#decoder.push(chunk);
     for (const err of errors) {
@@ -90,7 +109,16 @@ export class EngineServer {
         error: { kind: "protocol", message: "Malformed protocol frame ignored.", detail: err },
       });
     }
-    for (const frame of frames) await this.#dispatch(frame);
+    await Promise.all(
+      frames.map((frame) => {
+        const answered = this.#dispatch(frame);
+        if (WRITES.has((frame as EngineRequest)?.type)) {
+          this.#writing.add(answered);
+          void answered.finally(() => this.#writing.delete(answered));
+        }
+        return answered;
+      }),
+    );
   }
 
   async #dispatch(frame: unknown): Promise<void> {
@@ -135,6 +163,7 @@ export class EngineServer {
         error,
       });
     }
+    if (req.type === "engine.shutdown") this.onStopped?.();
   }
 
   respond(res: EngineResponse): void {
@@ -174,7 +203,7 @@ export class EngineServer {
   }
 
   get shuttingDown(): boolean {
-    return this.#shuttingDown;
+    return this.#shutdown !== undefined;
   }
 
   /** True when the approval-disabling test hooks are armed — never silent. */
@@ -182,14 +211,18 @@ export class EngineServer {
     return this.#opts.testMode === true;
   }
 
-  async shutdown(): Promise<void> {
-    if (this.#shuttingDown) return;
-    this.#shuttingDown = true;
+  /** Settles when every worker is gone, for everyone who asks. */
+  shutdown(): Promise<void> {
+    this.#shutdown ??= this.#stop();
+    return this.#shutdown;
+  }
+
+  async #stop(): Promise<void> {
     this.emitLifecycle({ type: "engine.status", stage: "stopping" });
     // Dispose every session worker before signalling the entrypoint, so no
     // agent process outlives the engine.
     await this.manager?.shutdown();
-    this.onStopped?.();
+    await Promise.race([Promise.all(this.#writing), Bun.sleep(WRITE_GRACE_MS)]);
   }
 }
 

@@ -7,20 +7,14 @@
  * MCP prompts) — never a hardcoded list.
  */
 
-import {
-  type ApprovalMode,
-  isActiveRunState,
-  type ResponsePayloads,
-  type RunState,
-} from "@orchestrator/protocol";
+import { isActiveRunState, type ResponsePayloads, type RunState } from "@orchestrator/protocol";
 import type { JSX } from "react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { engine } from "../engine-client";
-import type { Attachment } from "../lib/attachments";
+import type { Attachment, Upload } from "../lib/attachments";
 import { composing } from "../lib/keys";
 import { findModel, modelLabel, PERSISTENT_EFFORT } from "../lib/models";
-import type { SessionPreset } from "../lib/prefs";
-import { applyOptions } from "../lib/run-options";
+import { applyPreset, setApproval, setModel } from "../lib/run-options";
 import { useAttachments } from "../lib/useAttachments";
 import { useAutosize } from "../lib/useAutosize";
 import { fmtTokens, type SessionView, useStore } from "../store";
@@ -37,7 +31,7 @@ import { ChevronDownIcon } from "./icons";
 import { ModelMenu } from "./ModelPicker";
 import { PromptDialog } from "./PromptDialog";
 import { RunOptions } from "./RunOptions";
-import { Gauge, ProviderIcon } from "./ui/marks";
+import { Gauge, OrbitMark, ProviderIcon } from "./ui/marks";
 
 type SlashCommand = ResponsePayloads["slash.list"]["commands"][number];
 
@@ -57,12 +51,25 @@ export function Composer({
 }: {
   sessionId: string;
   runState: RunState;
-  onSend: (text: string, whenBusy: "steer" | "queue", attachments: Attachment[]) => void;
+  onSend: (
+    text: string,
+    whenBusy: "steer" | "queue",
+    attachments: Attachment[],
+    uploads: Upload[],
+  ) => void;
   onAbort: () => void;
   disabled?: boolean;
 }): JSX.Element {
-  const [text, setText] = useState("");
-  const files = useAttachments();
+  // Save-previous / restore-next, not clear-on-switch: switching sessions is
+  // the app's most frequent action and routinely happens mid-thought. A draft
+  // typed for one repo never SENDS to another: there is one composer per
+  // session, and what it holds is parked under that session's id. In-memory
+  // only: drafts survive switches, not relaunches.
+  const [parked] = useState(() => useStore.getState().drafts[sessionId]);
+  const [text, setText] = useState(parked?.text ?? "");
+  const files = useAttachments(parked?.attachments ?? [], (late) =>
+    useStore.getState().giveBack(sessionId, { text: "", attachments: late }),
+  );
   const { attachments, setAttachments } = files;
   const [slash, setSlash] = useState<SlashCommand[] | null>(null);
   const [slashSel, setSlashSel] = useState(0);
@@ -83,26 +90,6 @@ export function Composer({
   const slowMode = Boolean(summary?.slowMode);
   const extendedContext = Boolean(summary?.extendedContext);
   const [presetDraft, setPresetDraft] = useState(false);
-
-  const applyPreset = async (p: SessionPreset) => {
-    const st = useStore.getState();
-    st.setSessionPreset(sessionId, p.name);
-    // One after the other: which options there are depends on the model.
-    if (p.model) await setLiveModel(p.model, p.thinkingLevel);
-    await applyOptions(sessionId, p);
-    // The preset is the whole launch contract, so its advisor roster applies
-    // too — reviewers start/stop to match (an advisor-less preset stops them).
-    // The store updates only after the worker confirms, from its echo.
-    try {
-      const r = await engine.request("session.advisors.set", {
-        sessionId,
-        advisors: p.advisors.map((a) => ({ ...a })),
-      });
-      st.setSessionAdvisors(sessionId, r.advisors);
-    } catch (e) {
-      st.setEngineError(e as never);
-    }
-  };
 
   // "New preset…" captures the session's CURRENT contract under a name.
   const saveNewPreset = (name: string) => {
@@ -126,21 +113,6 @@ export function Composer({
   const modelRef = useRef<HTMLButtonElement>(null);
   const efforts = findModel(models, summary?.model)?.thinking?.efforts ?? [];
 
-  const setLiveModel = async (model: string, thinkingLevel?: string) => {
-    const st = useStore.getState();
-    try {
-      const r = await engine.request("session.setModel", { sessionId, model, thinkingLevel });
-      if (!r.ok) {
-        st.setEngineError({
-          kind: "model-unavailable",
-          message: `The model ${model} is not available.`,
-        } as never);
-      }
-    } catch (e) {
-      st.setEngineError(e as never);
-    }
-  };
-
   useEffect(() => {
     const openModel = () => setModelPop(true);
     window.addEventListener("orchestrator:change-model", openModel);
@@ -148,14 +120,6 @@ export function Composer({
   }, []);
 
   const approvalMode = view?.approvalMode ?? "always-ask";
-  const setApproval = async (mode: ApprovalMode) => {
-    try {
-      const r = await engine.request("session.setApprovalMode", { sessionId, mode });
-      if (r.ok) useStore.getState().setSessionApproval(sessionId, mode);
-    } catch (e) {
-      useStore.getState().setEngineError(e as never);
-    }
-  };
 
   // Live mirrors for the draft-parking cleanup below — an effect cleanup
   // closes over the state from when it ran, not the state at switch time.
@@ -165,21 +129,6 @@ export function Composer({
   attachmentsRef.current = attachments;
 
   useEffect(() => {
-    commandsCache.current = null;
-    setSlash(null);
-    historyRef.current = null;
-    // Save-previous / restore-next, not clear-on-switch: switching sessions
-    // is the app's most frequent action and routinely happens mid-thought
-    // (visibleSessionId !== runningSessionIds is the documented core loop).
-    // The old clear also kept the isolation guarantee the hard way — a draft
-    // typed for one repo never SENDS to another, because it is parked under
-    // its own session id and restored only there. In-memory only: drafts
-    // survive switches, not relaunches.
-    const draft = useStore.getState().drafts[sessionId];
-    setText(draft?.text ?? "");
-    setAttachments(draft?.attachments ?? []);
-    // Switching sessions should land you ready to type, like every chat app.
-    taRef.current?.focus();
     const park = () =>
       useStore.getState().setDraft(sessionId, {
         text: textRef.current,
@@ -190,18 +139,35 @@ export function Composer({
       window.removeEventListener("orchestrator:park-draft", park);
       park();
     };
-  }, [sessionId, setAttachments]);
+  }, [sessionId]);
 
-  // A rewound message comes back here for editing.
-  const prefill = useStore((s) => s.composerPrefill);
+  // Switching sessions should land you ready to type, like every chat app.
   useEffect(() => {
-    if (prefill && prefill.sessionId === sessionId) {
-      setText(prefill.text);
-      if (prefill.attachments) setAttachments(prefill.attachments);
-      useStore.getState().setComposerPrefill(undefined);
-      taRef.current?.focus();
-    }
-  }, [prefill, sessionId, setAttachments]);
+    const el = taRef.current;
+    el?.focus();
+    // The text is there from the start, with the caret before it.
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  // A text box that was disabled has lost the focus. Take it back when it works
+  // again, unless the user is somewhere else by now.
+  useEffect(() => {
+    if (!disabled && document.activeElement === document.body) taRef.current?.focus();
+  }, [disabled]);
+
+  // Text that comes back for editing: a rewound message, or one that was not sent.
+  const draftRev = useStore((s) => s.draftRev);
+  const seenRev = useRef(draftRev);
+  useEffect(() => {
+    if (seenRev.current === draftRev) return;
+    seenRev.current = draftRev;
+    // Another session's text can be the one that came back. This session's own
+    // was parked first, so reading it again changes nothing.
+    const draft = useStore.getState().drafts[sessionId];
+    setText(draft?.text ?? "");
+    setAttachments(draft?.attachments ?? []);
+    if (document.activeElement === document.body) taRef.current?.focus();
+  }, [draftRev, sessionId, setAttachments]);
 
   useAutosize(taRef, text, 220);
 
@@ -244,10 +210,11 @@ export function Composer({
     taRef.current?.focus();
   };
 
+  const canSend = Boolean(text.trim() || attachments.length || files.uploading);
   const send = (whenBusy: "steer" | "queue") => {
     const t = text.trim();
     // Attachments alone are a valid message (a screenshot IS the prompt).
-    if ((!t && attachments.length === 0) || disabled) return;
+    if (!canSend || disabled) return;
     // Guard against double-submit from key-repeat or click+Enter races.
     if (Date.now() - sentAt.current < 300) return;
     sentAt.current = Date.now();
@@ -259,10 +226,8 @@ export function Composer({
     setText("");
     setAttachments([]);
     setSlash(null);
-    onSend(t, whenBusy, attachments);
+    onSend(t, whenBusy, attachments, files.takeUploads());
   };
-
-  const canSend = Boolean(text.trim() || attachments.length);
 
   return (
     <div className="composer">
@@ -386,7 +351,7 @@ export function Composer({
           <PresetSelect
             value={view?.presetName}
             title="Preset. Picking one applies its model, effort, options and advisors now."
-            onPick={(p) => void applyPreset(p)}
+            onPick={(p) => void applyPreset(sessionId, p)}
             onNew={() => setPresetDraft(true)}
             disabled={disabled}
           />
@@ -414,7 +379,7 @@ export function Composer({
                 // that can bill for a day of work: that is chosen per model.
                 const persistent =
                   key !== summary?.model && summary?.thinkingLevel === PERSISTENT_EFFORT;
-                if (key) void setLiveModel(key, persistent ? "auto" : undefined);
+                if (key) void setModel(sessionId, key, persistent ? "auto" : undefined);
               }}
               onClose={() => setModelPop(false)}
             />
@@ -430,17 +395,18 @@ export function Composer({
             // way back to "the model's own setting" to offer here.
             allowDefault={false}
             onChange={(lvl) => {
-              if (summary?.model) void setLiveModel(summary.model, lvl);
+              if (summary?.model) void setModel(sessionId, summary.model, lvl);
             }}
           />
           <ApprovalSelect
             value={approvalMode}
             scope="session"
             disabled={disabled}
-            onChange={(m) => void setApproval(m)}
+            onChange={(m) => void setApproval(sessionId, m)}
           />
           {view && <RunOptions view={view} disabled={disabled} />}
           <span className="spacer" />
+          {files.uploading && <OrbitMark size={18} spinning />}
           {view && <ContextButton view={view} />}
           {busy && canSend && (
             <button

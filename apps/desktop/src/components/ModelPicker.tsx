@@ -275,22 +275,26 @@ export function ModelMenu({
 export function ModelPicker({
   value,
   onChange,
+  unsaved,
 }: {
   value?: string;
   onChange: (key: string | undefined, model?: ModelInfo) => void;
+  /** The form around it holds something that goes when Settings opens. */
+  unsaved?: boolean;
 }): JSX.Element {
   const selected = useStore((s) => findModel(s.models, value));
   const openSettings = useStore((s) => s.openSettings);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
-  // This field only stands in forms, and leaving one drops what is in it.
   const connect = async () => {
-    const leave = await ask("What you have set up here is not saved yet and will be lost.", {
-      title: "Go to Settings to connect?",
-      kind: "warning",
-      okLabel: "Go to Settings",
-      cancelLabel: "Stay here",
-    });
+    const leave =
+      !unsaved ||
+      (await ask("What you have set up here is not saved yet and will be lost.", {
+        title: "Go to Settings to connect?",
+        kind: "warning",
+        okLabel: "Go to Settings",
+        cancelLabel: "Stay here",
+      }));
     if (leave) openSettings("providers");
   };
   return (

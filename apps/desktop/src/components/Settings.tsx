@@ -6,12 +6,19 @@
  * (versions, workers, diagnostics) and About (updates).
  */
 
-import type { ProviderInfo, ResponsePayloads, RunState } from "@orchestrator/protocol";
+import {
+  CALLED_OFF,
+  type ProviderInfo,
+  type ResponsePayloads,
+  type RunState,
+} from "@orchestrator/protocol";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { JSX, ReactNode, RefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { engine } from "../engine-client";
+import { composing } from "../lib/keys";
 import { effortName, modelLabel, modelMissing } from "../lib/models";
 import type { SessionPreset } from "../lib/prefs";
 import { checkForUpdates, installUpdate } from "../lib/updater";
@@ -84,14 +91,16 @@ export function Settings({ onClose }: { onClose: () => void }): JSX.Element {
   closeRef.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || composing(e)) return;
       const st = useStore.getState();
       // These sit on top of the page and App closes them.
       if (st.paletteOpen || st.renameTarget || st.newSessionOpen || st.quitConfirm) return;
       e.stopPropagation();
       // An open menu normally has the focus and never lets Escape out. If focus
-      // is elsewhere, the page underneath still is not the thing to close.
-      if (document.querySelector(".popover, .modal")) return;
+      // is elsewhere, the page underneath still is not the thing to close. What
+      // is open in the session behind this page is hidden with it.
+      const open = [...document.querySelectorAll(".popover, .modal")];
+      if (open.some((el) => !el.closest(".main-page"))) return;
       const el = e.target as HTMLElement;
       if (el.matches?.('textarea, input:not([type="checkbox"])')) el.blur();
       else (backRef.current ?? closeRef.current)();
@@ -365,6 +374,7 @@ function Presets({ backRef }: { backRef: RefObject<(() => void) | undefined> }):
         <PresetForm
           models={models}
           initial={prefs.presets.find((p) => p.name === editing)}
+          losesDraft
           onSave={save(editing)}
           onCancel={() => setEditing(null)}
         />
@@ -602,6 +612,9 @@ function Guidance({ children }: { children: string }): JSX.Element {
   );
 }
 
+/** The provider being disconnected, kept for when this page is left and opened again. */
+const useDisconnecting = create<{ name?: string }>(() => ({}));
+
 const modelCount = (n: number): string => `${n.toLocaleString()} model${n === 1 ? "" : "s"}`;
 
 /** Also a step of first-run setup, so it brings no heading of its own. */
@@ -618,7 +631,7 @@ export function Providers(): JSX.Element {
   // remembers it: coming back finds it, and can still cancel it.
   const pendingSignIn = useStore((s) => s.signingIn);
   const setSigningIn = useStore((s) => s.setSigningIn);
-  const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const disconnecting = useDisconnecting((s) => s.name);
   const [result, setResult] = useState<{
     provider: string;
     text: string;
@@ -671,16 +684,17 @@ export function Providers(): JSX.Element {
     } catch (e) {
       const text = errorText(e);
       // Stopping it was the user's own doing, so there is nothing to report.
-      setResult(
-        text === "Sign-in was cancelled." ? undefined : { provider: name, text, failed: true },
-      );
+      setResult(text === CALLED_OFF.signIn ? undefined : { provider: name, text, failed: true });
     } finally {
       setSigningIn(undefined);
+      // An engine that died mid-way sends no event that would take these down.
+      setAuthNotice(undefined);
+      setAuthPrompt(undefined);
     }
   };
 
   const disconnect = async (name: string) => {
-    setDisconnecting(name);
+    useDisconnecting.setState({ name });
     setResult(undefined);
     try {
       const res = await engine.request("providers.logout", { provider: name });
@@ -689,7 +703,7 @@ export function Providers(): JSX.Element {
     } catch (e) {
       setResult({ provider: name, text: errorText(e), failed: true });
     } finally {
-      setDisconnecting(null);
+      useDisconnecting.setState({ name: undefined });
     }
   };
 
@@ -1038,7 +1052,7 @@ export function Providers(): JSX.Element {
             }}
             onKeyDown={(e) => {
               // One Escape puts the field away, not the page.
-              if (e.key !== "Escape") return;
+              if (e.key !== "Escape" || composing(e)) return;
               e.stopPropagation();
               e.currentTarget.parentElement?.querySelector<HTMLElement>(".set-key-btn")?.focus();
               closeKeyEntry();
@@ -1085,7 +1099,7 @@ export function Providers(): JSX.Element {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || !query) return;
+              if (e.key !== "Escape" || !query || composing(e)) return;
               e.stopPropagation();
               setQuery("");
             }}

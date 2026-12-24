@@ -95,6 +95,7 @@ export function NewSession({
 
   const selectedModel = findModel(models, modelKey);
   const efforts = selectedModel?.thinking?.efforts ?? [];
+  const hasFastMode = !selectedModel || Boolean(selectedModel.fastMode);
 
   const lookup = useRef(0);
 
@@ -189,9 +190,9 @@ export function NewSession({
       title: title.trim() || undefined,
       model: modelKey,
       thinkingLevel: effort || undefined,
-      fastMode: fastMode || undefined,
-      // Only send what the chosen model can honour; OMP's default model is
-      // unknown here, so both stay off for it.
+      // Only send what the chosen model can honour. OMP's default model is
+      // unknown here, so the last two stay off for it.
+      fastMode: (fastMode && hasFastMode) || undefined,
       slowMode: (slowMode && selectedModel?.slowMode) || undefined,
       extendedContext:
         (extendedContext && Boolean(selectedModel?.extendedContextWindow)) || undefined,
@@ -399,19 +400,21 @@ export function NewSession({
             onEffort={setEffort}
           />
           <div className="ns-list">
-            <Toggle
-              icon={<BoltIcon />}
-              title="Fast mode"
-              on={fastMode}
-              onChange={(on) => {
-                setFastMode(on);
-                if (on) setSlowMode(false);
-              }}
-            >
-              Priority service from OpenAI or Anthropic. Uses your plan or credit much faster. If
-              you also have an API key for the provider and your plan does not include fast mode,
-              requests use the key and are billed per token.
-            </Toggle>
+            {hasFastMode && (
+              <Toggle
+                icon={<BoltIcon />}
+                title="Fast mode"
+                on={fastMode}
+                onChange={(on) => {
+                  setFastMode(on);
+                  if (on) setSlowMode(false);
+                }}
+              >
+                Priority service from the provider. Uses your plan or credit much faster. If you
+                also have an API key for the provider and your plan does not include fast mode,
+                requests use the key and are billed per token.
+              </Toggle>
+            )}
             {selectedModel?.slowMode && (
               <Toggle
                 icon={<HourglassIcon />}
@@ -501,7 +504,8 @@ export function NewSession({
                   autoFocus
                   onChange={(e) => setAdvisorDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !composing(e)) {
+                    if (composing(e)) return;
+                    if (e.key === "Enter") {
                       // Focus moves on, and must not take this Enter with it.
                       e.preventDefault();
                       addCustomAdvisor();
@@ -592,7 +596,8 @@ export function NewSession({
               autoFocus
               onChange={(e) => setPresetDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !composing(e)) {
+                if (composing(e)) return;
+                if (e.key === "Enter") {
                   e.preventDefault();
                   saveAsPreset();
                 }
@@ -826,7 +831,7 @@ function ModelAndEffort({
   return (
     <div className={`ns-model${efforts.length > 0 ? " with-effort" : ""}`}>
       <Field label="Model">
-        <ModelPicker value={model} onChange={onModel} />
+        <ModelPicker value={model} onChange={onModel} unsaved />
       </Field>
       {efforts.length > 0 && (
         <Field label="Effort">

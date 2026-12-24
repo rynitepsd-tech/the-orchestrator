@@ -261,6 +261,8 @@ accident, and it holds because of three separate facts:
 3. **Prompts are acknowledged, not awaited.** The worker owns a serial queue of durable user
    requests and returns `{ accepted: true, mode }` immediately. The host is never blocked on a
    running request, and queued requests retain workspace ownership across intermediate finishes.
+   On the way there, requests that change one session keep their order (see
+   [ARCHITECTURE.md](./ARCHITECTURE.md#requests-run-side-by-side)).
 
 Therefore `visibleSessionId !== <the set of session ids in an active run state>` is a normal,
 fully supported state. Several sessions may be in `thinking`/`tool`/`streaming` at once, each
@@ -298,21 +300,12 @@ the supervisor, at create time. (Across processes, OMP 18.5+ holds a per-session
 continues the conversation in a new file when it cannot keep writing the original — it forks
 rather than blocks. See "Scope of the guarantee" below.)
 
-```ts
-if (config.resumeSessionPath) {
-  for (const w of this.#workers.values()) {
-    if (w.summary.ompSessionPath === config.resumeSessionPath) {
-      throw Object.assign(new Error("That session is already open in The Orchestrator."), {
-        kind: "session-corruption",
-      });
-    }
-  }
-}
-```
-
-The check runs before the worker is spawned, so the second writer never opens the file at all.
-`ompSessionPath` is populated from the `session.persisted` event of each live worker, which is
-why the comparison is against a path this app observed rather than one it predicted.
+`WorkerSupervisor.create` refuses a file that a worker has open, or that another request is opening
+right now, with "That session is already open in The Orchestrator." When the worker that has it is
+closing or going to sleep, it waits for that process to end instead. Both happen before the new
+worker is spawned, so a second writer never opens the file at all. `ompSessionPath` is populated
+from the `session.persisted` event of each worker, which is why the comparison is against a path
+this app observed rather than one it predicted.
 
 The UI reinforces this rather than relying on the error: `DiscoveredSession.openInThisApp` is
 set by intersecting the discovery listing with `supervisor.openSessionPaths()`, so an
@@ -332,6 +325,11 @@ opens it with `SessionManager.open(path)` instead of creating a new one; everyth
 downstream — model resolution, advisors, event mapping — is identical. Resume is the
 mechanism behind reopening a session after quitting the app: the Orchestrator session id is
 new (new process), the OMP session id and path are the old ones.
+
+OMP names the file of a new session at once, but writes it with the first reply. The worker asks for
+it before each request (`SessionManager.ensureOnDisk`), so a crash during the first reply keeps the
+request. A session nobody has asked anything has no file: it is not put to sleep, and when it is
+opened again it starts empty with the settings that came with the request, and says so.
 
 The sidebar surfaces this directly: `sessions.discover` lists persisted sessions under a
 "Previous sessions" section, and opening one starts a new worker with `resumeSessionPath` set.
@@ -377,8 +375,9 @@ listing so a forked session's ancestry is visible there too.
 
 Disposal runs outermost-first and never leaves an orphan:
 
-1. `sessions.close` → `RuntimeManager.close(sessionId, dispose)` clears that session's records
-   from the engine-wide usage index, then calls `supervisor.close`.
+1. `sessions.close` → `RuntimeManager.close(sessionId)` calls `supervisor.close`, half a second
+   later at most when a request to that session is still on its way. The session's records stay in
+   the usage index: the tokens were spent.
 2. `supervisor.close` removes the worker from the routing map **before** shutting it down, so
    no request can be routed to a process that is on its way out.
 3. `Worker.shutdown` sends a `worker.shutdown` request (8s timeout), then races
@@ -386,8 +385,9 @@ Disposal runs outermost-first and never leaves an orphan:
 4. Inside the worker, `worker.shutdown` replies `{ stopping: true }` first and does the real
    teardown in a `queueMicrotask` — `await session.dispose()` then `process.exit(0)` — so the
    supervisor always receives the acknowledgement before the pipe closes.
-5. `WorkerSupervisor.shutdown()` snapshots the worker list, clears the map, and
-   `Promise.allSettled`s every `shutdown()`, so one hung worker cannot block the rest.
+5. `WorkerSupervisor.shutdown()` refuses new workers and `Promise.allSettled`s the `shutdown()` of
+   every worker process there is, one that is starting or closing included, so one hung worker
+   cannot block the rest. A signal to the engine meanwhile ends what is left without asking.
 6. If the stdin loop ends without a shutdown request (the supervisor died), the worker falls
    out of its read loop and still runs `await session.dispose().catch(() => {})` before exit.
 7. Before every one of these exits `stopBackgroundCommands` ends what the session left running,

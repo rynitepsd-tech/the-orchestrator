@@ -9,9 +9,10 @@
 import { type DiscoveredSession, isActiveRunState } from "@orchestrator/protocol";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { DragEvent, JSX } from "react";
+import type { DragEvent, JSX, MouseEvent } from "react";
 import { useMemo, useRef, useState } from "react";
 import { engine } from "../engine-client";
+import { composing } from "../lib/keys";
 import { modelLabel, useModelLabel } from "../lib/models";
 import { basename, projectDisplayName } from "../lib/prefs";
 import { sessionStatus, wantsUser } from "../lib/sessionStatus";
@@ -48,6 +49,24 @@ import { ResizeHandle } from "./ResizeHandle";
 import { Menu, MenuItem, MenuSeparator } from "./ui/Menu";
 import { ProjectTile, ProviderIcon } from "./ui/marks";
 import { RelativeTime } from "./ui/RelativeTime";
+
+/** Where a menu opens, and the row or button it belongs to. */
+interface MenuPoint {
+  x: number;
+  y: number;
+  el: HTMLElement;
+}
+
+const pointOf = (e: MouseEvent<HTMLElement>): MenuPoint => ({
+  x: e.clientX,
+  y: e.clientY,
+  el: e.currentTarget,
+});
+
+/** A right-click leaves the focus where it is, so its menu can hand it back. */
+function keepFocus(e: MouseEvent): void {
+  if (e.button === 2 || e.ctrlKey) e.preventDefault();
+}
 
 /** One sidebar row inside a project group: a live session or a resume row. */
 type GroupRow =
@@ -106,7 +125,7 @@ export function Sidebar({
   const models = useStore((s) => s.models);
   const select = useStore((s) => s.select);
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; at: MenuPoint } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [dragProject, setDragProject] = useState<string | null>(null);
   const [dropProject, setDropProject] = useState<string | null>(null);
@@ -280,7 +299,7 @@ export function Sidebar({
   // Publication and actionable task outcomes drive the same badge as the inbox.
   const inboxCount = Object.values(sessions).filter(wantsUser).length;
   const setRenameProjectTarget = useStore((s) => s.setRenameProjectTarget);
-  const [projMenu, setProjMenu] = useState<{ path: string; x: number; y: number } | null>(null);
+  const [projMenu, setProjMenu] = useState<{ path: string; at: MenuPoint } | null>(null);
   const setLastProjectPath = useStore((s) => s.setLastProjectPath);
   const openSettings = useStore((s) => s.openSettings);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
@@ -371,7 +390,7 @@ export function Sidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== "Escape" || !query) return;
+              if (e.key !== "Escape" || !query || composing(e)) return;
               e.stopPropagation();
               setQuery("");
             }}
@@ -467,9 +486,10 @@ export function Sidebar({
                     setDropProject(null);
                   }}
                   onClick={() => toggleCollapsed(projectPath)}
+                  onMouseDown={keepFocus}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setProjMenu({ path: projectPath, x: e.clientX, y: e.clientY });
+                    setProjMenu({ path: projectPath, at: pointOf(e) });
                   }}
                   aria-expanded={!collapsed}
                 >
@@ -495,7 +515,8 @@ export function Sidebar({
                     title={`More for ${name}`}
                     onClick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
-                      setProjMenu({ path: projectPath, x: r.left, y: r.bottom });
+                      const at = { x: r.left, y: r.bottom, el: e.currentTarget };
+                      setProjMenu({ path: projectPath, at });
                     }}
                   >
                     <MoreIcon size={14} />
@@ -556,7 +577,7 @@ export function Sidebar({
                       view={r.v}
                       active={mainView === "sessions" && r.v.summary.sessionId === visibleId}
                       onSelect={() => select(r.v.summary.sessionId)}
-                      onMenu={(x, y) => setMenu({ id: r.v.summary.sessionId, x, y })}
+                      onMenu={(at) => setMenu({ id: r.v.summary.sessionId, at })}
                       {...drag}
                     />
                   ) : (
@@ -712,15 +733,14 @@ export function Sidebar({
       {menu && (
         <SessionMenu
           sessionId={menu.id}
-          x={menu.x}
-          y={menu.y}
+          at={menu.at}
           onClose={() => setMenu(null)}
           onFork={onFork}
         />
       )}
 
       {projMenu && (
-        <Menu anchor={projMenu} offset={2} onClose={() => setProjMenu(null)} label="Project">
+        <Menu anchor={projMenu.at} offset={2} onClose={() => setProjMenu(null)} label="Project">
           <MenuItem
             icon={<PlusIcon />}
             onSelect={() => {
@@ -813,7 +833,7 @@ function SessionRow({
   view: SessionView;
   active: boolean;
   onSelect: () => void;
-  onMenu: (x: number, y: number) => void;
+  onMenu: (at: MenuPoint) => void;
 } & RowDragProps): JSX.Element {
   const s = view.summary;
   const model = useModelLabel(s.model);
@@ -834,9 +854,10 @@ function SessionRow({
       }${dropEdge ? ` drop-${dropEdge}` : ""}`}
       aria-current={active || undefined}
       onClick={onSelect}
+      onMouseDown={keepFocus}
       onContextMenu={(e) => {
         e.preventDefault();
-        onMenu(e.clientX, e.clientY);
+        onMenu(pointOf(e));
       }}
       draggable={Boolean(onDragStart)}
       onDragStart={(e) => {
@@ -1012,14 +1033,12 @@ function ClosedRow({
 
 function SessionMenu({
   sessionId,
-  x,
-  y,
+  at,
   onClose,
   onFork,
 }: {
   sessionId: string;
-  x: number;
-  y: number;
+  at: MenuPoint;
   onClose: () => void;
   onFork: (sessionId: string) => void;
 }): JSX.Element | null {
@@ -1038,7 +1057,7 @@ function SessionMenu({
   };
 
   return (
-    <Menu anchor={{ x, y }} offset={2} onClose={onClose} label={s.title}>
+    <Menu anchor={at} offset={2} onClose={onClose} label={s.title}>
       <MenuItem icon={<PencilIcon />} onSelect={act(() => setRenameTarget(sessionId))}>
         Rename…
       </MenuItem>

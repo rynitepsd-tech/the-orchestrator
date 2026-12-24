@@ -11,16 +11,21 @@ export function useAutosize(
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // It scrolls past the limit, and also where the page has less room to give
+    // than it asks for. Rounding can make the two heights differ by one.
+    const clip = () => {
+      el.style.overflowY = el.scrollHeight > el.clientHeight + 1 ? "auto" : "hidden";
+    };
     const fit = () => {
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-      el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+      clip();
     };
     fit();
     // Width changes rewrap the text: panes are resizable.
     let width = el.clientWidth;
     const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
+      if (el.clientWidth === width) return clip();
       width = el.clientWidth;
       fit();
     });

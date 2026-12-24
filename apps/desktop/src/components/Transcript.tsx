@@ -16,8 +16,16 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { engine } from "../engine-client";
 import { composing } from "../lib/keys";
 import { basename } from "../lib/prefs";
+import { onLive } from "../lib/sessions";
 import type { TranscriptItem } from "../store";
-import { fmtCount, fmtDuration, fmtTokens, taskPhaseLabel, useStore } from "../store";
+import {
+  fmtCount,
+  fmtDuration,
+  fmtTokens,
+  splitAttachments,
+  taskPhaseLabel,
+  useStore,
+} from "../store";
 import { AttachmentChips } from "./AttachmentChips";
 import { EvidenceList } from "./EvidenceList";
 import {
@@ -70,12 +78,12 @@ async function rewindTo(
     { title: "Rewind", kind: "warning" },
   );
   if (!yes) return;
-  const st = useStore.getState();
-  try {
+  await onLive(sessionId, async () => {
     const { points } = await engine.request("session.rewindPoints", { sessionId });
     const userItems = items.filter((i) => i.kind === "user");
     const idx = userItems.findIndex((i) => i.id === item.id);
-    const norm = (t: string) => t.trim().slice(0, 120);
+    // The files attached to a message are lines of its text over there.
+    const norm = (t: string) => splitAttachments(t).typed.trim().slice(0, 120);
     let point = idx >= 0 && idx < points.length ? points[idx] : undefined;
     if (!point || norm(point.text) !== norm(item.text)) {
       const matches = points.filter((p) => norm(p.text) === norm(item.text));
@@ -88,16 +96,15 @@ async function rewindTo(
     }
     const res = await engine.request("session.rewind", { sessionId, entryId: point.entryId });
     if (res.cancelled) return;
-    const t = await engine.request("session.transcript", { sessionId });
-    st.hydrateTranscript(sessionId, t.events);
-    st.setComposerPrefill({
-      sessionId,
-      text: res.editorText ?? item.text,
-      attachments: res.attachments,
+    const { events } = await engine.request("session.transcript", { sessionId });
+    const st = useStore.getState();
+    st.hydrateTranscript(sessionId, events);
+    const back = splitAttachments(res.editorText ?? item.text);
+    st.giveBack(sessionId, {
+      text: back.typed,
+      attachments: [...back.attachments, ...(res.attachments ?? [])],
     });
-  } catch (e) {
-    st.setEngineError(e as never);
-  }
+  });
 }
 
 const WINDOW = 300;
@@ -182,6 +189,17 @@ export function Transcript({
     const delta = box.top - el.getBoundingClientRect().top - a.top;
     if (delta !== 0) el.scrollTop += delta;
   }, [nodes, status]);
+
+  // The message box grows, a strip opens: what was the end has to stay the end.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const resized = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
 
   const captureAnchor = () => {
     const el = ref.current;

@@ -177,6 +177,11 @@ export interface RequestPayloads {
    * skipped (single-writer guarantee).
    */
   "sessions.relocate": { fromCwd: string; toCwd: string };
+  /**
+   * With `resumeSessionPath`, that conversation is opened and its own model goes
+   * on. When there is no such file (OMP writes it with the first request), the
+   * session starts empty with the given settings, and a notice says so.
+   */
   "sessions.create": SessionLaunchConfig;
   "sessions.close": { sessionId: SessionId };
   "sessions.list": Record<string, never>;
@@ -210,6 +215,7 @@ export interface RequestPayloads {
     title?: string;
     model?: string;
     thinkingLevel?: string;
+    advisors?: AdvisorConfig[];
   };
   "session.setModel": { sessionId: SessionId; model: string; thinkingLevel?: string };
   "session.setFastMode": { sessionId: SessionId; enabled: boolean };
@@ -552,3 +558,9 @@ export function isEngineEventFrame(v: unknown): v is EngineEventFrame {
   const o = v as Record<string, unknown>;
   return typeof o.sequence === "number" && typeof o.event === "object" && o.event !== null;
 }
+
+/** What a request fails with because the user called it off. The UI does not report these. */
+export const CALLED_OFF = {
+  prompt: "Stopped before it was sent.",
+  signIn: "Sign-in was cancelled.",
+} as const;

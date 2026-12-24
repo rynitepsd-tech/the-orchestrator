@@ -1,8 +1,9 @@
 /**
  * Subscription limits, always in view: one line per signed-in plan showing the
- * window closest to running out. The point of a bench of models is spending
- * plans you already pay for, so "how much is left" should not need a click.
- * Providers that report nothing are left out rather than drawn as zero.
+ * window closest to running out, the tightest first. The point of a bench of
+ * models is spending plans you already pay for, so "how much is left" should
+ * not need a click. Providers that report nothing are left out rather than
+ * drawn as zero.
  */
 
 import type { ProviderQuota } from "@orchestrator/protocol";
@@ -36,6 +37,7 @@ export function QuotaGlance({ onOpen }: { onOpen: () => void }): JSX.Element | n
   const rows = quotas
     .map((q) => ({ q, w: tightest(q) }))
     .filter((r): r is { q: ProviderQuota; w: Window & { fraction: number } } => Boolean(r.w))
+    .sort((a, b) => b.w.fraction - a.w.fraction)
     .slice(0, 3);
   if (rows.length === 0) return null;
   return (

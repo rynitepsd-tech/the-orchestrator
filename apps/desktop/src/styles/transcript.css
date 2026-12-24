@@ -4,7 +4,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 1;
+  /* All that is left over, and enough to read in before an open strip gets any:
+     see .composer-zone. */
+  flex: 1 1e6 18vh;
   min-height: 0;
 }
 .transcript {
@@ -87,7 +89,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 260px;
+  max-width: min(260px, 100%);
   height: 28px;
   padding: 0 9px;
   border: 1px solid var(--border);

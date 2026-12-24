@@ -1,15 +1,27 @@
 /* Composer, what docks on it, and the home screen built around it. */
 
+/* One column with the transcript above it, so the zone has no box of its own.
+   What does not fit comes out of the open strips first, then the transcript
+   and a long message, and out of the request last. Each step shrinks a
+   thousand times as fast as the next, which stays put until it is its turn. */
 .composer-zone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  flex: none;
-  padding: 0 24px 16px;
+  display: contents;
+}
+.composer-zone > * {
+  align-self: center;
 }
 .composer {
   position: relative;
-  width: min(100%, calc(var(--measure) - 24px));
+  display: flex;
+  flex-direction: column;
+  flex: 0 1e6 auto;
+  width: min(100% - 48px, var(--measure) - 24px);
+  /* One line of text and the controls. */
+  min-height: 88px;
+  margin-bottom: 16px;
+}
+.composer:has(.attachment-row) {
+  min-height: 128px;
 }
 .composer-card {
   container: composer / inline-size;
@@ -24,6 +36,9 @@
   box-shadow: var(--shadow-composer);
   transition: border-color 0.15s;
 }
+.composer > .composer-card {
+  min-height: 0;
+}
 .composer-card:focus-within {
   /* It is focused nearly always; a coloured ring would be permanent noise. */
   border-color: color-mix(in srgb, var(--text) 26%, transparent);
@@ -33,11 +48,15 @@
   background: color-mix(in srgb, var(--accent) 6%, var(--bg-raised));
 }
 .composer-card > .attachment-row {
+  min-height: 40px;
+  max-height: 108px;
+  overflow: hidden auto;
   padding: 12px 14px 0;
 }
 .composer-input {
   display: block;
   width: 100%;
+  min-height: 42px;
   padding: 14px 16px 6px;
   border: 0;
   background: none;
@@ -51,6 +70,7 @@
 }
 .composer-controls {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 1px;
   padding: 4px 8px 8px;
@@ -145,14 +165,30 @@
   .context-btn {
     display: none;
   }
+  /* Queue, Stop and Send at once leave no room for what is rarely changed then.
+     A speed that costs more stays, and files can still be pasted or dropped. */
+  .composer-controls:has(.queue-btn) :is(.preset-select, .run-options:not(.on)),
+  .composer-controls:has(.queue-btn):has(.run-options.on) .attach-btn {
+    display: none;
+  }
+  .composer-controls:has(.queue-btn) .select-ghost {
+    flex: none;
+    padding: 0 3px;
+  }
+  .composer-controls:has(.queue-btn) .model-btn {
+    flex: 0 1 auto;
+  }
 }
 
 /* --- docks: plan, requests, notices ------------------------------------------------ */
 
 .dock {
-  width: calc(min(100%, var(--measure) - 24px) - 28px);
-  margin-bottom: -14px;
-  padding-bottom: 14px;
+  /* How far it reaches under the composer card. */
+  --tuck: 14px;
+  flex: none;
+  width: calc(min(100% - 48px, var(--measure) - 24px) - 28px);
+  margin-bottom: calc(-1 * var(--tuck));
+  padding-bottom: var(--tuck);
   border: 1px solid var(--border);
   border-bottom: 0;
   border-radius: 14px 14px 0 0;
@@ -165,8 +201,7 @@
   border-radius: 0;
 }
 .dock:has(+ .dock) {
-  margin-bottom: 0;
-  padding-bottom: 0;
+  --tuck: 0px;
 }
 .dock-notice {
   display: flex;
@@ -178,8 +213,17 @@
   color: var(--warn);
 }
 
+.dock-todo,
+.dock-jobs {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1e9 auto;
+  /* The head and its border: that much always stays. */
+  min-height: calc(37px + var(--tuck));
+}
 .todo-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 9px;
   width: 100%;
@@ -194,7 +238,10 @@
   color: var(--accent-text);
 }
 .todo-count {
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .todo-current {
   flex: 1;
@@ -242,32 +289,42 @@
 }
 
 .dock-request {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 46vh;
+  padding-bottom: calc(var(--tuck) + 8px);
+  overflow: hidden;
   border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
   background: color-mix(in srgb, var(--warn) 6%, var(--bg-sunken));
-  padding: 6px 8px 22px 13px;
 }
-.dock-request:has(+ .dock) {
-  padding-bottom: 8px;
+/* All of the request but its buttons, which stay in view below it. */
+.dock-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px 4px 13px;
 }
 .dock-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
+  gap: 0 9px;
   min-height: 30px;
 }
 .dock-head > svg {
   color: var(--warn);
 }
+/* What stands beside it moves below before the title gets narrower than this. */
 .dock-title {
-  min-width: 0;
-  max-height: min(120px, 13vh);
-  overflow: auto;
+  flex: 1 1 120px;
   font-weight: 550;
   overflow-wrap: anywhere;
 }
+.dock-head > .btn {
+  margin-left: auto;
+}
 .dock-detail {
-  max-height: min(180px, 25vh);
-  overflow: auto;
   margin: 4px 5px 0 0;
   padding: 9px 12px;
   border-radius: 9px;
@@ -278,21 +335,17 @@
   overflow-wrap: anywhere;
 }
 .dock-text {
-  max-height: min(180px, 21vh);
-  overflow: auto;
   padding: 2px 5px 0 24px;
   color: var(--text-muted);
   line-height: 1.5;
 }
-.dock-request > .input {
+.dock-body > .input {
   width: calc(100% - 5px);
   margin-top: 6px;
 }
 .dock-options {
   display: grid;
   gap: 4px;
-  max-height: min(260px, 26vh);
-  overflow: auto;
   margin: 6px 5px 0 0;
 }
 .dock-option {
@@ -309,10 +362,11 @@
 }
 .dock-actions {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
-  margin: 10px 5px 0 0;
+  padding: 6px 13px 0;
 }
 .dock-actions .deny {
   margin-right: auto;
@@ -596,8 +650,17 @@
   min-height: 34px;
   color: var(--text-faint);
 }
-.job-label {
+/* The note stands beside the label, and below it where that would leave none. */
+.job-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   flex: 1;
+  gap: 0 9px;
+  min-width: 0;
+}
+.job-label {
+  flex: 1 1 110px;
   color: var(--text);
 }
 .job-label.mono {
@@ -615,6 +678,11 @@
   flex: none;
   margin-left: -5px;
   color: var(--text-faint);
+}
+/* Never so long that no choice is in view below it. */
+.dock-text:has(+ .dock-options) {
+  max-height: 15vh;
+  overflow: auto;
 }
 .dock-text.pre {
   white-space: pre-wrap;

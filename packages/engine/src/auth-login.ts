@@ -23,8 +23,10 @@
  *   answer is "yes". The question reaches the UI with `confirm` set, so it can
  *   be asked with buttons; anything but that word still stops the sign-in.
  */
+
 import { randomUUID } from "node:crypto";
 import type { OAuthPrompt } from "@orchestrator/omp-adapter";
+import { CALLED_OFF } from "@orchestrator/protocol";
 
 export interface AuthLifecycleEvent {
   type: "engine.auth";
@@ -46,9 +48,6 @@ interface OmpAuthInfo {
   launchUrl?: string;
   instructions?: string;
 }
-
-/** What a person reads after stopping a sign-in. No failure, so nothing is added to it. */
-export const SIGN_IN_CANCELLED = "Sign-in was cancelled.";
 
 /** The last line of OMP's risk question, which tells a terminal user what to type. */
 const TYPE_YES = /\s*Type "yes" to accept the risk and continue\s*$/;
@@ -120,7 +119,7 @@ export function createLoginController(
   const cancelFlow = (): void => {
     // Tear the whole flow down through its signal; a prompt that is still open
     // stays parked (a rejection would spin OMP's retry loop).
-    rejectFailure(Object.assign(new Error(SIGN_IN_CANCELLED), { kind: "auth" }));
+    rejectFailure(Object.assign(new Error(CALLED_OFF.signIn), { kind: "auth" }));
     abort.abort();
   };
 

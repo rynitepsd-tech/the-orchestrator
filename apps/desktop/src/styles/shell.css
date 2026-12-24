@@ -3,7 +3,8 @@
 .app {
   display: grid;
   height: 100vh;
-  overflow: hidden;
+  /* Not hidden: that still scrolls to a field that gets the focus out of view. */
+  overflow: clip;
 }
 
 /* Every column owns the strip above itself, so the dividers run full height. */
@@ -216,7 +217,10 @@
 
 .banners {
   display: grid;
+  flex: none;
   gap: 8px;
+  max-height: 30vh;
+  overflow: auto;
   padding: 0 16px 10px;
 }
 .banner details {

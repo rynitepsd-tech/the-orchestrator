@@ -36,13 +36,27 @@ export function Modal({
     if (el?.contains(at)) inner.current = at;
     else (inner.current ?? el)?.focus({ preventScroll: true });
     return () => {
-      // Opened from a menu that closed with it: go back to where typing goes.
-      const back = opener?.isConnected
-        ? opener
-        : document.querySelector<HTMLElement>(".main-page .composer-input");
+      // Opened from a menu that closed with it, or with nothing focused: go to
+      // the dialog that is still open, else to where typing goes.
+      const back =
+        opener?.isConnected && opener !== document.body
+          ? opener
+          : ([...document.querySelectorAll<HTMLElement>(".modal")].filter((m) => m !== el).at(-1) ??
+            document.querySelector<HTMLElement>(".main-page .composer-input"));
       back?.focus({ preventScroll: true });
     };
   }, [opener]);
+
+  /** A menu was open when the pointer went down, so that click only closed it. */
+  const closedMenu = useRef(false);
+  useEffect(() => {
+    // On the window, which hears of it before the menu does.
+    const onDown = () => {
+      closedMenu.current = document.querySelector(".popover") !== null;
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, []);
 
   return (
     <div
@@ -50,7 +64,7 @@ export function Modal({
       // Only on the backdrop itself. Stopping the event inside the dialog would
       // also hide it from Tauri, which moves the window on it.
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+        if (e.target === e.currentTarget && !closedMenu.current) onClose?.();
       }}
     >
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is always dialog or alertdialog */}

@@ -2,6 +2,7 @@ import type { SessionId, VerificationEvidence } from "@orchestrator/protocol";
 import type { JSX } from "react";
 import { useState } from "react";
 import { engine, errorMessage } from "../engine-client";
+import { wake } from "../lib/sessions";
 import {
   AlertIcon,
   CheckIcon,
@@ -38,6 +39,7 @@ export function EvidenceList({
     setRefreshing(true);
     setError(undefined);
     try {
+      if (!(await wake(sessionId))) return;
       // task.updated owns the refreshed records; this does not rerun any tools.
       await engine.request("session.evidence.refresh", { sessionId, requestId });
     } catch (cause) {

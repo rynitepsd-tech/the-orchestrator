@@ -120,6 +120,9 @@ async function runSupervisor(): Promise<void> {
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
       logger.info("engine", `received ${sig}`);
+      // Told to stop before and still here: a worker hangs. Whoever sent the
+      // signal ends this process next, and then nobody would end the worker.
+      if (server.shuttingDown) server.manager?.killWorkers();
       void server.shutdown().finally(() => process.exit(0));
     });
   }
@@ -149,27 +152,28 @@ async function runSupervisor(): Promise<void> {
 
   const decoder = new TextDecoder();
   const reader = Bun.stdin.stream().getReader();
-
-  // A shutdown request must actually end the process. Without this race the
-  // loop stays parked on read() — stdin is still open — and the engine lingers
-  // after acknowledging shutdown, orphaning it and its workers.
-  const stopped = new Promise<"stopped">((resolve) => {
-    server.onStopped = () => resolve("stopped");
+  const stopped = new Promise<void>((resolve) => {
+    server.onStopped = resolve;
   });
 
   while (!server.shuttingDown) {
-    const next = await Promise.race([reader.read(), stopped]);
-    if (next === "stopped") break;
-    const { done, value } = next;
+    const { done, value } = await reader.read();
     if (done) {
       // stdin closed: the host went away. Tear down rather than orphaning agents.
       logger.info("engine", "stdin closed; shutting down");
-      await server.shutdown();
+      void server.shutdown().finally(() => server.onStopped?.());
       break;
     }
-    await server.ingest(decoder.decode(value, { stream: true }));
+    // Not awaited: Stop, an approval or the answer to a sign-in question has to
+    // be read while something slow is still running.
+    void server.ingest(decoder.decode(value, { stream: true }));
   }
 
-  // Release the stdin lock so Bun's event loop can drain and the process exits.
-  await reader.cancel().catch(() => {});
+  // A shutdown request ends the loop at once and is answered when the workers
+  // are gone. Then the process must really end: a request to a provider that is
+  // still open would keep it alive for as long as that takes.
+  await stopped;
+  const flushed = new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+  await Promise.race([flushed, Bun.sleep(1_000)]);
+  process.exit(0);
 }

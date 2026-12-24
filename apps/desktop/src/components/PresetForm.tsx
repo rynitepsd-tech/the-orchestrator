@@ -51,12 +51,15 @@ export function PresetForm({
   models,
   initial,
   saveLabel,
+  losesDraft,
   onSave,
   onCancel,
 }: {
   models: ModelInfo[];
   initial?: SessionPreset;
   saveLabel?: string;
+  /** Opening the providers page closes this form, and what is in it goes. */
+  losesDraft?: boolean;
   onSave: (p: SessionPreset) => void;
   onCancel?: () => void;
 }): JSX.Element {
@@ -109,20 +112,23 @@ export function PresetForm({
     ]);
   };
 
+  const preset: SessionPreset = {
+    name: name.trim(),
+    model,
+    thinkingLevel: effort || undefined,
+    fastMode: fastMode || undefined,
+    slowMode: slowMode || undefined,
+    extendedContext: extendedContext || undefined,
+    advisors: advisors
+      .map((a, i) => ({ ...a, name: names[i], id: `advisor:${names[i]}` }))
+      .filter((a) => a.name),
+  };
+  const state = JSON.stringify(preset);
+  const [untouched] = useState(state);
+  const unsaved = losesDraft && state !== untouched;
+
   const save = () => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    onSave({
-      name: trimmed,
-      model,
-      thinkingLevel: effort || undefined,
-      fastMode: fastMode || undefined,
-      slowMode: slowMode || undefined,
-      extendedContext: extendedContext || undefined,
-      advisors: advisors
-        .map((a, i) => ({ ...a, name: names[i], id: `advisor:${names[i]}` }))
-        .filter((a) => a.name),
-    });
+    if (preset.name) onSave(preset);
   };
 
   return (
@@ -158,6 +164,7 @@ export function PresetForm({
                 setModel(k);
                 setEffort("");
               }}
+              unsaved={unsaved}
             />
             {modelMissing(models, model) && <Retired />}
           </div>
@@ -170,19 +177,22 @@ export function PresetForm({
         </div>
 
         <div className="pf-options">
-          <Option
-            icon={<BoltIcon />}
-            title="Fast mode"
-            on={fastMode}
-            onChange={(on) => {
-              setFastMode(on);
-              if (on) setSlowMode(false);
-            }}
-          >
-            Priority service from OpenAI or Anthropic. Uses your plan or credit much faster. If you
-            also have an API key for the provider and your plan does not include fast mode, requests
-            use the key and are billed per token.
-          </Option>
+          {/* OMP's default model is unknown here, so it stays on offer for it. */}
+          {(!selectedModel || selectedModel.fastMode || fastMode) && (
+            <Option
+              icon={<BoltIcon />}
+              title="Fast mode"
+              on={fastMode}
+              onChange={(on) => {
+                setFastMode(on);
+                if (on) setSlowMode(false);
+              }}
+            >
+              Priority service from the provider. Uses your plan or credit much faster. If you also
+              have an API key for the provider and your plan does not include fast mode, requests
+              use the key and are billed per token.
+            </Option>
+          )}
           {(selectedModel?.slowMode || slowMode) && (
             <Option
               icon={<HourglassIcon />}
@@ -278,6 +288,7 @@ export function PresetForm({
                     <ModelPicker
                       value={a.model}
                       onChange={(k) => patchAdvisor(i, { model: k, thinkingLevel: undefined })}
+                      unsaved={unsaved}
                     />
                     {modelMissing(models, a.model) && <Retired />}
                   </div>

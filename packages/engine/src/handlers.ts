@@ -37,6 +37,7 @@ import type {
 } from "@orchestrator/protocol";
 import { appSupportDir, engineLogPath } from "./logging";
 import { ProjectDecisionStore } from "./project-decisions";
+import type { Turn } from "./request-lanes";
 import type { EngineServer } from "./server";
 
 const projectDecisions = new ProjectDecisionStore();
@@ -84,6 +85,13 @@ export async function handleRequest(
     }
     return real;
   };
+
+  // What changes a session keeps its order (see request-lanes.ts). Reads, answers
+  // to a question and stopping a job never wait for it.
+  const sessionId = String(p?.sessionId);
+  const route = (): Promise<never> => m.route(sessionId, req.type, p);
+  const inOrder = (task: (turn: Turn) => Promise<unknown> = route): Promise<never> =>
+    m.lanes.run(sessionId, task) as Promise<never>;
 
   switch (req.type as RequestType) {
     // --- engine ------------------------------------------------------------
@@ -310,22 +318,24 @@ export async function handleRequest(
 
     case "project.decisions.list":
     case "project.decisions.save":
-    case "project.decisions.delete": {
-      // These operations touch app-owned metadata, never the project files.
-      // Historical projects remain accessible without spawning a worker.
-      const sessions = await m.discoverSessions();
-      if (typeof p.path !== "string" || !isAbsolute(p.path))
-        throw new Error("Choose an absolute project folder.");
-      const path = canonicalPath(String(p.path));
-      const known =
-        sessions.some((s) => canonicalPath(s.projectPath ?? s.cwd) === path) ||
-        m.list().some((s) => canonicalPath(s.projectPath) === path);
-      if (!known) throw new Error("Choose a project with an existing session.");
-      if (req.type === "project.decisions.list") return { decisions: projectDecisions.list(path) };
-      if (req.type === "project.decisions.delete")
-        return { deleted: projectDecisions.delete(path, p.id) };
-      return { decision: await projectDecisions.save(path, p.decision, sessions) };
-    }
+    case "project.decisions.delete":
+      return m.lanes.run("project.decisions", async () => {
+        // These operations touch app-owned metadata, never the project files.
+        // Historical projects remain accessible without spawning a worker.
+        const sessions = await m.discoverSessions();
+        if (typeof p.path !== "string" || !isAbsolute(p.path))
+          throw new Error("Choose an absolute project folder.");
+        const path = canonicalPath(String(p.path));
+        const known =
+          sessions.some((s) => canonicalPath(s.projectPath ?? s.cwd) === path) ||
+          m.list().some((s) => canonicalPath(s.projectPath) === path);
+        if (!known) throw new Error("Choose a project with an existing session.");
+        if (req.type === "project.decisions.list")
+          return { decisions: projectDecisions.list(path) };
+        if (req.type === "project.decisions.delete")
+          return { deleted: projectDecisions.delete(path, p.id) };
+        return { decision: await projectDecisions.save(path, p.decision, sessions) };
+      });
 
     case "sessions.relocate": {
       // Re-home sessions whose project folder moved. The destination must be a
@@ -348,8 +358,13 @@ export async function handleRequest(
       return m.relocateSessions(fromCwd, toCwd);
     }
 
-    case "sessions.create":
-      return { session: await m.create(p) };
+    case "sessions.create": {
+      // A saved conversation goes on with its own model. The one the caller
+      // knows is for a session that was never saved.
+      const saved = p.resumeSessionPath && existsSync(String(p.resumeSessionPath));
+      const config = saved ? { ...p, model: undefined, thinkingLevel: undefined } : p;
+      return { session: await m.create(config) };
+    }
 
     case "sessions.close":
       await m.close(String(p.sessionId));
@@ -359,46 +374,89 @@ export async function handleRequest(
       return { sessions: m.list() };
 
     // --- one session -------------------------------------------------------
-    case "session.prompt": {
-      // The supervisor serializes prompt pickup with shipping/integration.
-      if (!ANSWERED_LOCALLY.test(String(p.text ?? "")) || p.attachments)
-        await m.assertSessionProvidersUsable(String(p.sessionId));
-      return m.route(String(p.sessionId), "session.prompt", p) as never;
-    }
-
-    case "session.abort":
-      return m.route(String(p.sessionId), "session.abort", p) as never;
-
-    case "session.job.cancel":
-      return m.route(String(p.sessionId), "session.job.cancel", p) as never;
-
-    case "session.compact":
-      return m.route(String(p.sessionId), "session.compact", p) as never;
-
-    case "session.rewindPoints":
-      return m.route(String(p.sessionId), "session.rewindPoints", p) as never;
-
-    case "session.rewind":
-      return m.route(String(p.sessionId), "session.rewind", p) as never;
+    case "session.prompt":
+      return inOrder(async (turn) => {
+        if (!ANSWERED_LOCALLY.test(String(p.text ?? "")) || p.attachments)
+          await m.assertSessionProvidersUsable(sessionId);
+        await m.workspaceFree(sessionId);
+        turn.assertWanted();
+        return route();
+      });
 
     case "session.task.retryReview":
+      return inOrder(async (turn) => {
+        await m.workspaceFree(sessionId);
+        turn.assertWanted();
+        return route();
+      });
+
+    case "session.abort":
+      return m.lanes.interrupt(sessionId, route);
+
+    case "session.compact": {
+      // It takes as long as the model needs. What is asked meanwhile already
+      // waits in the worker, so the lane is only held until this is sent.
+      const sent = await m.lanes.run(sessionId, async (turn) => {
+        turn.assertWanted();
+        return { done: route() };
+      });
+      return sent.done;
+    }
+
+    case "session.rewind":
+    case "session.setModel":
+    case "session.setFastMode":
+    case "session.setSlowMode":
+    case "session.setExtendedContext":
+    case "session.setTitle":
+    case "session.setApprovalMode":
+    case "session.advisors.set":
+      return inOrder(async () => {
+        if (req.type === "session.setModel")
+          await m.assertProvidersUsable([String(p.model)], "Switching to this model");
+        if (req.type === "session.advisors.set") {
+          const advisors = Array.isArray(p.advisors) ? p.advisors : [];
+          await m.assertProvidersUsable(
+            advisors.filter((a: any) => a?.enabled).map((a: any) => a?.model),
+            "Enabling these advisors",
+          );
+        }
+        return route();
+      });
+
+    case "session.job.cancel":
     case "session.evidence.refresh":
-      return m.route(String(p.sessionId), req.type, p) as never;
+    case "session.rewindPoints":
+    case "session.transcript":
+    case "session.advisors.get":
+    case "approval.respond":
+    case "extension.ui.respond":
+    case "slash.list":
+    case "mcp.status":
+    case "mcp.reconnect":
+      return route();
 
     case "session.fork": {
-      // Fork a live session (by id) or a persisted file (by path).
+      // Fork a session (by id, also while its worker is not running) or a
+      // persisted file (by path).
       let sourcePath = p.sourcePath ? String(p.sourcePath) : undefined;
       let projectPath = p.projectPath ? String(p.projectPath) : undefined;
       if (!sourcePath && p.sessionId) {
-        const live = m.list().find((s) => s.sessionId === String(p.sessionId));
-        if (!live?.ompSessionPath) {
+        const source = m.summary(sessionId);
+        if (!source) {
           throw Object.assign(
-            new Error("This session has not been persisted yet, so it cannot be forked."),
+            new Error("This session is not open any more. Open it again to fork it."),
             { kind: "configuration" },
           );
         }
-        sourcePath = live.ompSessionPath;
-        projectPath = projectPath ?? live.projectPath;
+        sourcePath = source.ompSessionPath;
+        projectPath = projectPath ?? source.projectPath;
+      }
+      if (sourcePath && !existsSync(sourcePath)) {
+        throw Object.assign(
+          new Error("There is no saved conversation for this session, so it cannot be forked."),
+          { kind: "configuration" },
+        );
       }
       if (!sourcePath || !projectPath) {
         throw Object.assign(new Error("Fork needs a source session and a project folder."), {
@@ -411,57 +469,10 @@ export async function handleRequest(
         title: p.title ? String(p.title) : undefined,
         model: p.model ? String(p.model) : undefined,
         thinkingLevel: p.thinkingLevel ? String(p.thinkingLevel) : undefined,
+        advisors: Array.isArray(p.advisors) ? p.advisors : undefined,
       });
       return { session };
     }
-
-    case "session.setModel":
-      await m.assertProvidersUsable([String(p.model)], "Switching to this model");
-      return m.route(String(p.sessionId), "session.setModel", p) as never;
-
-    case "session.setFastMode":
-      return m.route(String(p.sessionId), "session.setFastMode", p) as never;
-    case "session.setSlowMode":
-      return m.route(String(p.sessionId), "session.setSlowMode", p) as never;
-    case "session.setExtendedContext":
-      return m.route(String(p.sessionId), "session.setExtendedContext", p) as never;
-
-    case "session.setTitle":
-      return m.route(String(p.sessionId), "session.setTitle", p) as never;
-
-    case "session.setApprovalMode":
-      return m.route(String(p.sessionId), "session.setApprovalMode", p) as never;
-
-    case "session.transcript":
-      return m.route(String(p.sessionId), "session.transcript", p) as never;
-
-    case "session.advisors.set": {
-      const advisors = Array.isArray(p.advisors) ? p.advisors : [];
-      await m.assertProvidersUsable(
-        advisors.filter((a: any) => a?.enabled).map((a: any) => a?.model),
-        "Enabling these advisors",
-      );
-      return m.route(String(p.sessionId), "session.advisors.set", p) as never;
-    }
-
-    case "session.advisors.get":
-      return m.route(String(p.sessionId), "session.advisors.get", p) as never;
-
-    // --- interaction bridges ----------------------------------------------
-    case "approval.respond":
-      return m.route(String(p.sessionId), "approval.respond", p) as never;
-
-    case "extension.ui.respond":
-      return m.route(String(p.sessionId), "extension.ui.respond", p) as never;
-
-    case "slash.list":
-      return m.route(String(p.sessionId), "slash.list", p) as never;
-
-    case "mcp.status":
-      return m.route(String(p.sessionId), "mcp.status", p) as never;
-
-    case "mcp.reconnect":
-      return m.route(String(p.sessionId), "mcp.reconnect", p) as never;
 
     // --- usage -------------------------------------------------------------
     case "usage.session":

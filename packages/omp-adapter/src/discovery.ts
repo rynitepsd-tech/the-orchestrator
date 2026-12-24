@@ -31,6 +31,7 @@ import {
   ModelRegistry,
   SessionManager,
 } from "@oh-my-pi/pi-coding-agent";
+import { realizesServiceTierSetting } from "@oh-my-pi/pi-coding-agent/config/service-tier";
 import { getAgentDbPath } from "@oh-my-pi/pi-utils/dirs";
 import {
   type AdvisorConfig,
@@ -138,6 +139,19 @@ export function slowModeAvailable(model: unknown): boolean {
 }
 
 /**
+ * Whether OMP's fast mode does anything for this model. The same question a
+ * live session answers with `isFastModeSupported`, asked before there is one.
+ */
+export function fastModeAvailable(model: unknown): boolean {
+  if (!model || typeof model !== "object") return false;
+  try {
+    return realizesServiceTierSetting("priority", model as never);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Normalize OMP's model catalogue.
  *
  * `thinking` is taken verbatim from the model, never invented — the new-session
@@ -185,6 +199,7 @@ export function listModels(registry: ModelRegistry, auth: AuthStorage): ModelInf
           cacheWrite: Number(m.cost.cacheWrite ?? 0),
         }
       : undefined,
+    fastMode: fastModeAvailable(m) || undefined,
     slowMode: slowModeAvailable(m) || undefined,
     authenticated: isAuthed(String(m.provider)),
   }));
@@ -606,7 +621,10 @@ async function gitInfo(
 
   let dirty = false;
   try {
-    const { stdout } = await exec("git", ["status", "--porcelain"], { cwd, timeout: 5000 });
+    const { stdout } = await exec("git", ["--no-optional-locks", "status", "--porcelain"], {
+      cwd,
+      timeout: 5000,
+    });
     dirty = stdout.trim().length > 0;
   } catch {
     dirty = false;
@@ -627,7 +645,8 @@ export async function gitChanges(cwd: string): Promise<GitChanges> {
   try {
     const { stdout } = await exec(
       "git",
-      ["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+      // It runs beside a commit, which fails if this holds the lock on the index.
+      ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "-z"],
       {
         cwd,
         timeout: 5000,

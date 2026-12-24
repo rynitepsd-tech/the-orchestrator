@@ -40,6 +40,14 @@ export class EngineClient {
   #lastSequence = 0;
   #generation = 0;
   #unlisteners: UnlistenFn[] = [];
+  /**
+   * A session keeps its id in the app for as long as it is open, while the
+   * engine gives every process it starts for that session a new one. Only the
+   * requests and events that pass here know both.
+   */
+  #engineId = new Map<string, string>();
+  /** The session each engine id stands for, or null for a process that was replaced. */
+  #appId = new Map<string, string | null>();
 
   onEvent: (e: ProductEvent) => void = () => {};
   onLifecycle: (e: EngineLifecycle) => void = () => {};
@@ -66,12 +74,14 @@ export class EngineClient {
     if (generation !== this.#generation) return;
     keep(
       await listen<any>("engine://supervisor", (ev) => {
+        const kind = ev.payload?.kind;
         // A dead engine resets the stream; do not report a false gap after restart.
-        if (ev.payload?.kind === "spawning") this.#lastSequence = 0;
+        if (kind === "spawning") this.#lastSequence = 0;
         // A dead engine also answers nothing: fail in-flight requests NOW
         // instead of letting each spin out its full 120s timeout under an
-        // offline banner.
-        if (ev.payload?.kind === "exited" || ev.payload?.kind === "launch-failed") {
+        // offline banner. A restart that was asked for announces no exit, only
+        // the process that takes its place.
+        if (kind === "exited" || kind === "launch-failed" || kind === "spawning") {
           this.#failPending("The engine stopped before responding.");
         }
         this.onSupervisor(ev.payload);
@@ -119,9 +129,11 @@ export class EngineClient {
       const e = frame.event as ProductEvent | EngineLifecycle;
       if (typeof e.type === "string" && e.type.startsWith("engine.")) {
         this.onLifecycle(e as EngineLifecycle);
-      } else {
-        this.onEvent(e as ProductEvent);
+        return;
       }
+      const { sessionId } = e as ProductEvent;
+      const owner = this.#appId.get(sessionId);
+      if (owner !== null) this.onEvent({ ...(e as ProductEvent), sessionId: owner ?? sessionId });
     }
   }
 
@@ -131,7 +143,14 @@ export class EngineClient {
     timeoutMs = 120_000,
   ): Promise<ResponsePayloads[T]> {
     const requestId = `r${++this.#seq}`;
-    const frame = encodeFrame({ protocolVersion: PROTOCOL_VERSION, requestId, type, payload });
+    const { sessionId } = payload as { sessionId?: string };
+    const engineId = sessionId && this.#engineId.get(sessionId);
+    const frame = encodeFrame({
+      protocolVersion: PROTOCOL_VERSION,
+      requestId,
+      type,
+      payload: engineId ? { ...payload, sessionId: engineId } : payload,
+    });
 
     return new Promise<ResponsePayloads[T]>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -151,6 +170,13 @@ export class EngineClient {
         reject({ kind: "engine", message: String(e) });
       });
     });
+  }
+
+  /** From now on, `sessionId` is the process that the engine calls `engineId`. */
+  adopt(sessionId: string, engineId: string): void {
+    this.#appId.set(this.#engineId.get(sessionId) ?? sessionId, null);
+    this.#engineId.set(sessionId, engineId);
+    this.#appId.set(engineId, sessionId);
   }
 
   restart(): Promise<void> {

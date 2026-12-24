@@ -30,11 +30,9 @@ import { useWorkspaceChoice, WorkspaceChoice } from "./WorkspaceChoice";
 const BROWSE = "__browse";
 
 export function Home({
-  busy,
   disabled,
   onLaunch,
 }: {
-  busy: boolean;
   disabled?: boolean;
   onLaunch: (
     config: SessionLaunchConfig,
@@ -72,20 +70,37 @@ export function Home({
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>(
     kept?.approvalMode ?? "always-ask",
   );
-  const files = useAttachments(kept?.attachments);
+  const files = useAttachments(kept?.attachments ?? [], (late) =>
+    useStore.getState().giveBackHome({ ...draft.current, text: "", attachments: late }),
+  );
   const { attachments, setAttachments } = files;
   const draft = useRef({ text, attachments, approvalMode });
   draft.current = { text, attachments, approvalMode };
-  const launching = useRef(false);
-  const launched = useRef(false);
+  /** The task here is on its way: `launch` clears the page, or leaves it to be sent again. */
+  const [starting, setStarting] = useState(false);
+  const gone = useRef(false);
   useEffect(() => {
-    launched.current = false;
+    const st = useStore.getState();
+    // The page has it now, and puts it back when it leaves.
+    st.setHomeDraft(undefined);
     return () => {
       const { text, attachments } = draft.current;
-      const keep = !launched.current && (text.trim() || attachments.length > 0);
-      useStore.getState().setHomeDraft(keep ? draft.current : undefined);
+      const keep = !gone.current && (text.trim() || attachments.length > 0);
+      if (keep) st.setHomeDraft(draft.current);
     };
   }, []);
+  // A task that could not be started comes back while another is being written.
+  const homeRev = useStore((s) => s.homeRev);
+  const seenRev = useRef(homeRev);
+  useEffect(() => {
+    const st = useStore.getState();
+    if (seenRev.current === homeRev || !st.homeDraft) return;
+    seenRev.current = homeRev;
+    const back = st.homeDraft;
+    setText((typed) => [back.text, typed].filter((t) => t.trim()).join("\n\n"));
+    setAttachments((now) => [...back.attachments, ...now]);
+    st.setHomeDraft(undefined);
+  }, [homeRev, setAttachments]);
   const taRef = useRef<HTMLTextAreaElement>(null);
   useAutosize(taRef, text, 320);
 
@@ -98,41 +113,51 @@ export function Home({
   const missingModel = modelMissing(models, preset?.model);
   // Attachments alone are a valid first message (a screenshot IS the prompt).
   const canLaunch = Boolean(
-    (text.trim() || attachments.length) &&
+    (text.trim() || attachments.length || files.uploading) &&
       projectPath &&
       workspace.ready &&
       !missingModel &&
-      !busy &&
+      !starting &&
       !disabled,
   );
 
   const launch = async () => {
-    if (!canLaunch || launching.current) return;
-    launching.current = true;
-    const started = await onLaunch(
-      {
-        projectPath,
-        workspaceMode: workspace.mode,
-        model: preset?.model,
-        thinkingLevel: preset?.thinkingLevel,
-        fastMode: preset?.fastMode || undefined,
-        slowMode: preset?.slowMode || undefined,
-        extendedContext: preset?.extendedContext || undefined,
-        advisors: preset?.advisors ?? [],
-        approvalMode: approvalMode === "always-ask" ? undefined : approvalMode,
-      },
-      text.trim(),
-      preset?.name,
-      attachments,
-    );
-    launching.current = false;
-    // Only now: when the session could not start, this is the one copy.
-    if (!started) return;
-    // A successful launch has left this page, before or after this line.
-    launched.current = true;
-    useStore.getState().setHomeDraft(undefined);
-    setText("");
-    setAttachments([]);
+    if (!canLaunch || gone.current) return;
+    gone.current = true;
+    setStarting(true);
+    const task = { text, approvalMode, attachments };
+    const uploads = await Promise.allSettled(files.takeUploads().map((u) => u.stored));
+    let failure: unknown;
+    for (const r of uploads) {
+      if (r.status === "fulfilled") task.attachments = [...task.attachments, r.value];
+      // The task was written with this file in mind: do not start it without.
+      else failure = r.reason;
+    }
+    if (failure) useStore.getState().setEngineError(failure as never);
+    const started =
+      !failure &&
+      (await onLaunch(
+        {
+          projectPath,
+          workspaceMode: workspace.mode,
+          model: preset?.model,
+          thinkingLevel: preset?.thinkingLevel,
+          fastMode: preset?.fastMode || undefined,
+          slowMode: preset?.slowMode || undefined,
+          extendedContext: preset?.extendedContext || undefined,
+          advisors: preset?.advisors ?? [],
+          approvalMode: approvalMode === "always-ask" ? undefined : approvalMode,
+        },
+        task.text.trim(),
+        preset?.name,
+        task.attachments,
+      ));
+    // When it could not start, this is the one copy.
+    if (!started && !taRef.current) return useStore.getState().giveBackHome(task);
+    gone.current = false;
+    setStarting(false);
+    if (started) setText("");
+    setAttachments(started ? [] : task.attachments);
   };
 
   const pickProject = (value: string) => {
@@ -179,6 +204,8 @@ export function Home({
             rows={2}
             autoFocus
             disabled={disabled}
+            // What is typed now would miss the message, which is on its way.
+            readOnly={starting}
             onChange={(e) => setText(e.target.value)}
             onPaste={files.onPaste}
             onKeyDown={(e) => {
@@ -201,12 +228,12 @@ export function Home({
             />
             <ApprovalSelect value={approvalMode} scope="launch" onChange={setApprovalMode} />
             <span className="spacer" />
-            {busy && <OrbitMark size={18} spinning />}
+            {(starting || files.uploading) && <OrbitMark size={18} spinning />}
             <SendButton
               onClick={() => void launch()}
               disabled={!canLaunch}
               title={
-                busy
+                starting
                   ? "Starting the session"
                   : missingModel
                     ? "This preset's model is no longer available"
@@ -260,7 +287,9 @@ export function Home({
               </>
             )}
           </Select>
-          {projectPath && !disabled && <WorkspaceChoice workspace={workspace} disabled={busy} />}
+          {projectPath && !disabled && (
+            <WorkspaceChoice workspace={workspace} disabled={starting} />
+          )}
           <span className="spacer" />
           <button
             type="button"

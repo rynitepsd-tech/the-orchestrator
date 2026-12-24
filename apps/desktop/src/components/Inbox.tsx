@@ -14,6 +14,7 @@ import { composing } from "../lib/keys";
 import { projectDisplayName } from "../lib/prefs";
 import { answerInteraction } from "../lib/respond";
 import { type InboxTier, inboxTier } from "../lib/sessionStatus";
+import { wake } from "../lib/sessions";
 import type { SessionView, TranscriptItem } from "../store";
 import {
   activeTask,
@@ -273,6 +274,7 @@ export function Inbox({ onResume, onRestore, restoring, restoreCount }: InboxPro
                         act(id, "Retrying review…", "Retry failed", async () => {
                           const task = activeTask(view);
                           if (!task) throw new Error("No task is available for review.");
+                          if (!(await wake(id))) return;
                           const result = await engine.request("session.task.retryReview", {
                             sessionId: id,
                             requestId: task.requestId,
