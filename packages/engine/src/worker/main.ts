@@ -630,6 +630,7 @@ finalizer = new TaskFinalizer({
       if (
         !hasPendingWork(session, preexistingJobs) &&
         stoppedJobs.size === 0 &&
+        extensionSends.size === 0 &&
         pendingSubagents.size === 0 &&
         !session.isStreaming
       )

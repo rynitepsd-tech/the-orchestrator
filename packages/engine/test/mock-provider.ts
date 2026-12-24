@@ -17,7 +17,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** One reply of `mock-script`. */
 export type ScriptStep =
-  | { text: string }
+  | { text: string; slowMs?: number }
   /** Tool calls made together, in one message. "$requestId" in a string argument is filled in. */
   | { calls: Array<{ name: string; args: Record<string, unknown> }> }
   /** The provider refuses the request. */
@@ -156,6 +156,7 @@ export function startMockProvider(): MockServer {
               send(chunk(model, responseId, {}, "tool_calls"));
             } else if ("text" in step) {
               send(chunk(model, responseId, { content: step.text }));
+              await sleep(step.slowMs ?? 0);
               send(chunk(model, responseId, {}, "stop"));
             }
             send(usageChunk(model, responseId, 60, 10));

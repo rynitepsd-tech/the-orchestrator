@@ -218,16 +218,18 @@ test("an extension does not take the name of a built-in, and can reopen a finish
     name: "submit_answer",
     args: { requestId: "$requestId", text, dispositions: [] },
   });
-  const first = {
-    calls: [{ name: "bash", args: { command: "sleep 4" } }, answer("The old answer.")],
-  };
-  await ask("session.prompt", { sessionId, text: script(first) });
+  const first = script(
+    { calls: [answer("The old answer.")] },
+    { text: "One more remark.", slowMs: 4_000 },
+  );
+  await ask("session.prompt", { sessionId, text: first });
   const tasks = () => eventsOfType(sessionId, "task.updated").map((e) => e.task);
   expect(await waitFor(() => tasks().some((t) => t.phase === "finalizing"), 30_000)).toBe(true);
   await ask("session.prompt", {
     sessionId,
     text: `/tell ${script({ calls: [answer("The new answer.")] })}`,
   });
+  expect(finishedFor(sessionId)).toHaveLength(0);
   expect(await waitFor(() => finishedFor(sessionId).length > 0, 45_000)).toBe(true);
   expect(tasks().at(-1)?.answer?.text).toBe("The new answer.");
 }, 120_000);
