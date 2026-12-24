@@ -67,6 +67,7 @@ import {
 import {
   cancelRequiredJobs,
   hasPendingWork,
+  holdsOwnerRun,
   requiredWorkRuns,
   runningJobs,
   stopBackgroundCommands,
@@ -85,7 +86,7 @@ import { EvidenceTracker } from "./evidence";
 import { fastModeState } from "./fast-mode";
 import type { AnswerSubmission, ReviewOwner, StoredTask } from "./finalization";
 import { ANSWER_ENTRY_TYPE, TASK_ENTRY_TYPE, TaskFinalizer } from "./finalization";
-import { backgroundJobs, cancelJob, watchJobs } from "./job-updates";
+import { backgroundJob, backgroundJobs, cancelJob, watchJobs } from "./job-updates";
 import { mcpServers, restartMcpServer } from "./mcp-servers";
 import { replacedModelNotice, savedModel } from "./restored-model";
 import { runFailure } from "./run-outcome";
@@ -628,6 +629,7 @@ finalizer = new TaskFinalizer({
         deadline = Date.now() + SETTLE_LIMIT_MS;
       if (
         !hasPendingWork(session, preexistingJobs) &&
+        stoppedJobs.size === 0 &&
         pendingSubagents.size === 0 &&
         !session.isStreaming
       )
@@ -2256,6 +2258,7 @@ async function settleRequest(
     runFailure(session, before) !== undefined &&
     !finalizer!.hasCandidate &&
     pendingSubagents.size === 0 &&
+    stoppedJobs.size === 0 &&
     !hasPendingWork(session, preexistingJobs);
   if (!stopped && !over) await finalize();
   if (stopped || finalizer!.current?.phase === "interrupted") return "interrupted";
@@ -2263,6 +2266,41 @@ async function settleRequest(
   if (failure === undefined || finalizer!.current?.answer) return "completed";
   failRequest(new Error(failure));
   return "error";
+}
+
+/**
+ * Jobs the user stopped that the agent has not heard about. OMP does not count
+ * a job as running from the moment it is told to stop, which can be a while
+ * before it ends and the agent wakes. The request must not close in between.
+ */
+const stoppedJobs = new Set<string>();
+
+function stopJob(jobId: string): boolean {
+  const job = cancelJob(session, jobId);
+  if (!job) return false;
+  if (!ownedRun || stopped || !holdsOwnerRun(job) || preexistingJobs.has(jobId)) return true;
+  const requestId = finalizer!.currentId;
+  const tell = async () => {
+    await job.promise;
+    // OMP reports the end of a command that was left running with `&`. For all
+    // others it takes it that whoever stopped them knows.
+    if (job.origin === "shellChild" || stopped || finalizer!.currentId !== requestId) return;
+    await session.sendCustomMessage(
+      {
+        customType: "orchestrator.job-stopped",
+        content: `The user stopped background job ${jobId} (${backgroundJob(job).label}). It gave no result. Do not start it again unless the user asks. Finish the request without it.`,
+        display: false,
+        attribution: "agent",
+        details: { requestId, jobId },
+      },
+      { triggerTurn: true, deliverAs: "aside" },
+    );
+  };
+  stoppedJobs.add(jobId);
+  tell()
+    .catch((e) => err(`the agent was not told that ${jobId} stopped: ${e?.message ?? e}`))
+    .finally(() => stoppedJobs.delete(jobId));
+  return true;
 }
 
 function failRequest(error: unknown): void {
@@ -2594,7 +2632,7 @@ async function handle(req: any): Promise<unknown> {
       return { evidence: await finalizer!.refreshEvidence(String(req.payload.requestId)) };
 
     case "session.job.cancel":
-      return { ok: cancelJob(session, String(req.payload.jobId)) };
+      return { ok: stopJob(String(req.payload.jobId)) };
 
     case "session.compact": {
       requireCap("compact", "compaction");

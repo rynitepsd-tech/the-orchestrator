@@ -68,7 +68,8 @@ export function watchJobs(session: JobOwner, send: (jobs: BackgroundJob[]) => vo
   };
 }
 
-/** Stop one of this session's running jobs. False when it is not running any more. */
-export function cancelJob(session: JobOwner, jobId: string): boolean {
-  return session.asyncJobManager?.cancel(jobId, { ownerId: session.getAgentId() }) ?? false;
+/** Stop one of this session's running jobs. Undefined when it is not running any more. */
+export function cancelJob(session: JobOwner, jobId: string): AsyncJob | undefined {
+  const job = runningJobs(session).find(({ id }) => id === jobId);
+  return job && session.asyncJobManager?.cancel(jobId, { ownerId: job.ownerId }) ? job : undefined;
 }

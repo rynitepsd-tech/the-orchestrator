@@ -37,6 +37,10 @@ const submit: ScriptStep = {
   ],
 };
 
+const bash = (command: string, timeout: number): ScriptStep => ({
+  calls: [{ name: "bash", args: { command, timeout } }],
+});
+
 async function start(tag: string, text: string) {
   const project = makeProject(tag);
   const { sessionId } = await h.manager.create({
@@ -185,26 +189,50 @@ describe("the list of running jobs", () => {
     expect(await cancel(sessionId, job.id)).toEqual({ ok: false });
   }, 90_000);
 
-  test("stopping a job the run waits for lets the run finish", async () => {
-    const { sessionId } = await start(
-      "waits",
-      script(
-        { calls: [{ name: "bash", args: { command: "(sleep 300; echo LATE) &", timeout: 400 } }] },
-        { text: "Waiting for the check." },
-        submit,
-      ),
-    );
-    expect(await waitFor(() => updates(sessionId).length > 0, 45_000)).toBe(true);
-    const job = updates(sessionId)[0]![0]!;
-    expect(job.holdsRun).toBe(true);
-    await Bun.sleep(2_000);
-    expect(finishedFor(sessionId)).toHaveLength(0);
-    expect(await cancel(sessionId, job.id)).toEqual({ ok: true });
-    expect(await waitFor(() => finishedFor(sessionId).length > 0, 30_000)).toBe(true);
-    expect(finishedFor(sessionId)[0]?.runState).toBe("completed");
-    expect(answer(sessionId)).toBe("The final answer.");
-    expect(updates(sessionId).at(-1)).toEqual([]);
-  }, 90_000);
+  // The agent hears that it is over only when it is: some take a while to end.
+  // OMP reports the end of the first kind by itself, and of the others not.
+  const jobs: [string, ScriptStep][] = [
+    ["a command", bash("(sleep 300; echo LATE) &", 400)],
+    ["a command that ignores the signal", bash("(trap '' TERM INT HUP; sleep 300) &", 400)],
+    ["a command OMP moved to the background", bash("sleep 300", 6)],
+    [
+      "a subagent",
+      {
+        calls: [
+          {
+            name: "task",
+            args: {
+              agent: "task",
+              name: "helper",
+              task: script(bash("sleep 300", 400)),
+              solutionSpace: "free",
+            },
+          },
+        ],
+      },
+    ],
+  ];
+  test.each(jobs)(
+    "stopping %s the run waits for lets the run finish",
+    async (_, step) => {
+      const { sessionId } = await start(
+        "waits",
+        script(step, { text: "Waiting for the check." }, submit),
+      );
+      expect(await waitFor(() => updates(sessionId).length > 0, 45_000)).toBe(true);
+      const job = updates(sessionId)[0]![0]!;
+      expect(job.holdsRun).toBe(true);
+      // Until the agent has nothing left to say. The time limit of the moved one is near.
+      await Bun.sleep(400);
+      expect(finishedFor(sessionId)).toHaveLength(0);
+      expect(await cancel(sessionId, job.id)).toEqual({ ok: true });
+      expect(await waitFor(() => finishedFor(sessionId).length > 0, 30_000)).toBe(true);
+      expect(finishedFor(sessionId)[0]?.runState).toBe("completed");
+      expect(answer(sessionId)).toBe("The final answer.");
+      expect(updates(sessionId).at(-1)).toEqual([]);
+    },
+    90_000,
+  );
 
   test("an idle session keeps its worker while a job runs, and lets it go after", async () => {
     const idle = process.env.ORCHESTRATOR_IDLE_HIBERNATE_MS;

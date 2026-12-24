@@ -15,6 +15,8 @@ import {
   holdsOwnerRun,
 } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 
+export { holdsOwnerRun };
+
 /** The slice of `AgentSession` these need. */
 export interface JobOwner {
   readonly asyncJobManager: AsyncJobManagerApi | undefined;
